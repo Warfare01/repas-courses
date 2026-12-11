@@ -18,14 +18,23 @@ obtenir une liste de courses triée par rayon.
 - **Réglages** : nombre de portions, ordre des rayons, rappel hebdomadaire,
   transferts, mode sombre.
 
+## Télécharger la version 1.0
+
+Les fichiers installables sont sur la page
+[Releases](https://github.com/Warfare01/repas-courses/releases/latest) :
+
+- `repas-courses-1.0-android.apk` : application Android.
+- `repas-courses-1.0-web.zip` : version web hors ligne, à décompresser.
+
 ## Télécharger et installer
 
 ### Android (fichier APK)
 
-Le fichier est dans le dépôt :
+Le fichier est aussi dans le dépôt :
 [dist/repas-courses-android.apk](dist/repas-courses-android.apk).
 
-1. Ouvrir le lien du fichier, puis le bouton **Download**.
+1. Ouvrir la page [Releases](https://github.com/Warfare01/repas-courses/releases/latest)
+   et télécharger `repas-courses-1.0-android.apk`.
 2. Copier le fichier sur le téléphone (câble USB, ou téléchargement direct).
 3. Ouvrir le fichier depuis le téléphone.
 4. Si Android le demande, autoriser l'installation depuis cette source, puis
@@ -41,9 +50,10 @@ publication sur le Play Store.
 
 ### Windows (fichier EXE)
 
-Le fichier n'est pas encore dans ce dépôt. Le build Windows a besoin du mode
-développeur Windows activé, car les plugins Flutter utilisent des liens
-symboliques (voir « Construire le fichier EXE » plus bas).
+Le fichier n'est pas dans la version 1.0. Le build Windows a besoin de deux
+éléments sur la machine de compilation : le mode développeur Windows (les
+plugins Flutter utilisent des liens symboliques) et le composant C++ ATL de
+Visual Studio. Voir « Construire le fichier EXE » plus bas.
 
 Quand le dossier est produit, il contient `repas_courses.exe`, les DLL et le
 dossier `data`. Pour l'installer :
@@ -85,6 +95,9 @@ tar -a -c -f repas-courses-windows.zip Release
 ```bash
 flutter build web --release --no-web-resources-cdn
 ```
+
+Pour la version prête à partager, le fichier
+`repas-courses-1.0-web.zip` de la page Releases contient déjà ce dossier.
 
 Le dossier `build/web` est autonome : CanvasKit et la police Roboto sont
 embarqués, donc la version web fonctionne hors ligne après la première visite.
