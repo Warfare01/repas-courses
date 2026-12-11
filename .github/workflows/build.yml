@@ -63,6 +63,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
+      - name: Installer unzip
+        run: choco install unzip --no-progress -y
+        shell: pwsh
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -128,8 +131,10 @@ jobs:
       - name: Créer le DMG
         run: |
           mkdir -p dist
+          APP=$(ls -d build/macos/Build/Products/Release/*.app | head -1)
+          echo "Application : $APP"
           hdiutil create -volname "Repas et courses" \
-            -srcfolder build/macos/Build/Products/Release/repas_courses.app \
+            -srcfolder "$APP" \
             -ov -format UDZO \
             "dist/repas-courses-${{ needs.version.outputs.tag }}-macos.dmg"
       - uses: actions/upload-artifact@v4
