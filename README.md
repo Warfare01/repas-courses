@@ -22,7 +22,8 @@ obtenir une liste de courses triée par rayon.
 
 ### Android (fichier APK)
 
-Le fichier est dans le dépôt : `dist/repas-courses-android.apk`.
+Le fichier est dans le dépôt :
+[dist/repas-courses-android.apk](dist/repas-courses-android.apk).
 
 1. Ouvrir le lien du fichier, puis le bouton **Download**.
 2. Copier le fichier sur le téléphone (câble USB, ou téléchargement direct).
