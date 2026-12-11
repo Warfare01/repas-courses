@@ -32,7 +32,7 @@ Le fichier est dans le dépôt :
    appuyer sur **Installer**.
 5. Ouvrir **Repas et courses**.
 
-Android 8.0 ou plus récent. L'application demande l'autorisation des
+Android 7.0 ou plus récent (API 24). L'application demande l'autorisation des
 notifications seulement quand le rappel est activé.
 
 Remarque : ce fichier est signé avec la clé de débogage de Flutter. Il
