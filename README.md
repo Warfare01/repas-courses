@@ -212,6 +212,29 @@ sont pas disponibles : l'écran Réglages l'indique.
 L'application ne se synchronise pas toute seule. Un export est nécessaire pour
 transférer les données.
 
+## Synchroniser deux appareils
+
+Deux appareils sur le même Wi-Fi échangent leurs données directement, sans
+internet et sans compte.
+
+1. Sur le premier appareil : **Réglages**, **Synchroniser deux appareils**,
+   **Recevoir sur cet appareil**. L'écran affiche une adresse (par exemple
+   `http://192.168.1.12:8737`) et un code à 6 chiffres.
+2. Sur le second appareil : **Envoyer vers un autre appareil**, puis taper
+   l'adresse et le code.
+3. Les deux appareils fusionnent les plats, les repas et la liste de courses.
+   Un message indique le nombre de plats et de repas.
+
+À savoir :
+
+- Le code protège l'échange : un appareil sans le bon code est refusé.
+- Rien ne passe par internet : la connexion reste sur le réseau local.
+- Les données ne sont pas chiffrées sur le réseau local. Ne synchronise pas sur
+  un Wi-Fi public.
+- Sur Windows, autoriser l'application dans le pare-feu la première fois.
+- Dans le navigateur, la synchronisation n'est pas disponible : utiliser un
+  fichier ou le texte.
+
 ## Tests
 
 ```bash

@@ -7,6 +7,8 @@ import '../main.dart'
 import '../models.dart';
 import '../services/backup_service.dart';
 import '../services/reminder_service.dart';
+import '../services/sync_result.dart';
+import '../services/sync_service.dart';
 import '../store.dart';
 import '../theme.dart';
 
@@ -21,8 +23,15 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   bool _busy = false;
+  SyncService? _sync;
 
   AppStore get store => widget.store;
+
+  @override
+  void dispose() {
+    _sync?.stop();
+    super.dispose();
+  }
 
   Future<void> _run(Future<void> Function() action) async {
     setState(() => _busy = true);
@@ -164,6 +173,79 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _startSync() async {
+    await _run(() async {
+      try {
+        final SyncService service = await SyncService.start(
+          store: store,
+          onSynced: (ImportOutcome outcome) {
+            if (!mounted) {
+              return;
+            }
+            setState(() {});
+            showMessage(
+              context,
+              'Synchronisation reçue : ${outcome.dishCount} plats et '
+              '${outcome.mealCount} repas.',
+            );
+          },
+        );
+        if (!mounted) {
+          await service.stop();
+          return;
+        }
+        setState(() => _sync = service);
+        if (service.urls.isEmpty) {
+          showMessage(context, 'Aucune adresse réseau trouvée. Vérifie le Wi-Fi.');
+        }
+      } catch (error) {
+        if (mounted) {
+          showMessage(context, 'Réception impossible : $error');
+        }
+      }
+    });
+  }
+
+  Future<void> _stopSync() async {
+    final SyncService? service = _sync;
+    setState(() => _sync = null);
+    await service?.stop();
+    if (mounted) {
+      showMessage(context, 'Réception arrêtée.');
+    }
+  }
+
+  Future<void> _sendToOther() async {
+    final SyncTarget? target = await showDialog<SyncTarget>(
+      context: context,
+      builder: (BuildContext context) => const _SendDialog(),
+    );
+    if (target == null || !mounted) {
+      return;
+    }
+    await _run(() async {
+      final SyncSendResult result = await SyncService.send(
+        data: store.exportData(),
+        address: target.address,
+        code: target.code,
+      );
+      if (!mounted) {
+        return;
+      }
+      if (!result.isOk) {
+        showMessage(context, result.message ?? 'Échec de la synchronisation.');
+        return;
+      }
+      final ImportOutcome outcome =
+          store.importData(result.data!, merge: true);
+      showMessage(
+        context,
+        'Synchronisation terminée : ${outcome.dishCount} plats et '
+        '${outcome.mealCount} repas.',
+      );
+    });
   }
 
   Future<void> _toggleReminder(bool value) async {
@@ -410,6 +492,56 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             const SizedBox(height: 14),
             _Section(
+              title: 'Synchroniser deux appareils',
+              icon: Icons.sync,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  const Text(
+                    'Les deux appareils doivent être sur le même Wi-Fi. Les '
+                    'données passent directement de l\'un à l\'autre, sans '
+                    'internet et sans compte.',
+                    style: TextStyle(fontSize: 13),
+                  ),
+                  const SizedBox(height: 12),
+                  if (!SyncService.supported)
+                    const Text(
+                      'La synchronisation marche dans l\'application '
+                      'installée (Android, iOS, Windows, macOS, Linux). Dans le '
+                      'navigateur, utilise un fichier ou le texte.',
+                      style: TextStyle(fontSize: 13),
+                    )
+                  else if (_sync == null)
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: <Widget>[
+                        FilledButton.tonalIcon(
+                          onPressed: _busy ? null : _startSync,
+                          icon: const Icon(Icons.wifi_tethering, size: 18),
+                          label: const Text('Recevoir sur cet appareil'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: _busy ? null : _sendToOther,
+                          icon: const Icon(Icons.send, size: 18),
+                          label: const Text('Envoyer vers un autre appareil'),
+                        ),
+                      ],
+                    )
+                  else ...<Widget>[
+                    _SyncAddress(sync: _sync!),
+                    const SizedBox(height: 10),
+                    OutlinedButton.icon(
+                      onPressed: _busy ? null : _stopSync,
+                      icon: const Icon(Icons.stop_circle_outlined, size: 18),
+                      label: const Text('Arrêter la réception'),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            _Section(
               title: 'Apparence',
               icon: Icons.contrast,
               child: SwitchListTile(
@@ -554,6 +686,167 @@ class _ReminderBanner extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+}
+
+/// Adresse et code à taper sur l'autre appareil.
+class _SyncAddress extends StatelessWidget {
+  const _SyncAddress({required this.sync});
+
+  final SyncService sync;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            'Adresse à taper sur l\'autre appareil',
+            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 4),
+          if (sync.urls.isEmpty)
+            const Text(
+              'Aucune adresse réseau. Vérifie le Wi-Fi.',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            )
+          else
+            for (String url in sync.urls)
+              SelectableText(
+                url,
+                style: const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+          const SizedBox(height: 10),
+          Text(
+            'Code',
+            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+          ),
+          SelectableText(
+            sync.code,
+            style: const TextStyle(
+              fontSize: 22,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 6,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Sur l\'autre appareil : Réglages, Synchroniser deux appareils, '
+            'Envoyer vers un autre appareil.',
+            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Adresse et code saisis pour envoyer les données.
+class SyncTarget {
+  const SyncTarget(this.address, this.code);
+
+  final String address;
+  final String code;
+}
+
+class _SendDialog extends StatefulWidget {
+  const _SendDialog();
+
+  @override
+  State<_SendDialog> createState() => _SendDialogState();
+}
+
+class _SendDialogState extends State<_SendDialog> {
+  final TextEditingController _address = TextEditingController();
+  final TextEditingController _code = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _address.dispose();
+    _code.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    if (_address.text.trim().isEmpty) {
+      setState(() => _error = 'Tape l\'adresse affichée sur l\'autre appareil.');
+      return;
+    }
+    if (_code.text.trim().length < 4) {
+      setState(() => _error = 'Tape le code affiché sur l\'autre appareil.');
+      return;
+    }
+    Navigator.of(context)
+        .pop(SyncTarget(_address.text.trim(), _code.text.trim()));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Envoyer vers un autre appareil'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          const Text(
+            'Sur l\'autre appareil, ouvre Réglages, puis Synchroniser deux '
+            'appareils, puis Recevoir sur cet appareil.',
+            style: TextStyle(fontSize: 13),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            controller: _address,
+            autofocus: true,
+            keyboardType: TextInputType.url,
+            decoration: const InputDecoration(
+              labelText: 'Adresse',
+              hintText: '192.168.1.12:8737',
+              prefixIcon: Icon(Icons.lan_outlined),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _code,
+            keyboardType: TextInputType.number,
+            maxLength: 6,
+            decoration: const InputDecoration(
+              labelText: 'Code',
+              hintText: '123456',
+              prefixIcon: Icon(Icons.pin_outlined),
+            ),
+          ),
+          if (_error != null)
+            Text(
+              _error!,
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.error,
+              ),
+            ),
+        ],
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Annuler'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: const Text('Envoyer'),
+        ),
+      ],
     );
   }
 }

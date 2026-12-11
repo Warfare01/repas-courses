@@ -102,6 +102,13 @@ void main() {
     expect(store.data.settings.servings, 5);
 
     await tester.scrollUntilVisible(
+      find.text('Synchroniser deux appareils'),
+      300,
+      scrollable: find.byType(Scrollable).last,
+    );
+    expect(find.text('Recevoir sur cet appareil'), findsOneWidget);
+
+    await tester.scrollUntilVisible(
       find.text('Mode sombre'),
       300,
       scrollable: find.byType(Scrollable).last,
@@ -114,7 +121,7 @@ void main() {
 
     await tester.scrollUntilVisible(
       find.text('Afficher un QR code'),
-      300,
+      -300,
       scrollable: find.byType(Scrollable).last,
     );
     await tester.tap(find.text('Afficher un QR code'));
