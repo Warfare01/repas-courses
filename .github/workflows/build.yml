@@ -1,0 +1,192 @@
+name: Construire les versions
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Tag de la version à mettre à jour (par exemple v1.0). Vide : simple artefact."
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  FLUTTER_VERSION: "3.50.3"
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      num: ${{ steps.tag.outputs.num }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Calculer la version
+        id: tag
+        run: |
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then TAG="${GITHUB_REF_NAME}"; fi
+          NUM=$(grep '^version:' pubspec.yaml | sed 's/version: //' | sed 's/+.*//')
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "num=$NUM" >> "$GITHUB_OUTPUT"
+          echo "Version : $TAG ($NUM)"
+
+  android:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build apk --release
+      - name: Nommer le fichier
+        run: cp build/app/outputs/flutter-apk/app-release.apk "repas-courses-${{ needs.version.outputs.tag }}-android.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: repas-courses-*-android.apk
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build windows --release
+      - name: Installer Inno Setup
+        run: choco install innosetup --no-progress -y
+        shell: pwsh
+      - name: Créer l'installeur
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" `
+            "/DAppVersion=${{ needs.version.outputs.num }}" `
+            "/DOutputName=repas-courses-${{ needs.version.outputs.tag }}-windows-setup" `
+            "installer\windows\repas_courses.iss"
+        shell: pwsh
+      - name: Vérifier le fichier
+        run: dir dist
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.exe
+
+  linux:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Dépendances système
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libnotify-dev liblzma-dev ninja-build clang cmake pkg-config
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build linux --release
+      - name: Archiver
+        run: |
+          mkdir -p dist
+          tar -czf "dist/repas-courses-${{ needs.version.outputs.tag }}-linux-x64.tar.gz" -C build/linux/x64/release bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*.tar.gz
+
+  macos:
+    needs: version
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build macos --release
+      - name: Créer le DMG
+        run: |
+          mkdir -p dist
+          hdiutil create -volname "Repas et courses" \
+            -srcfolder build/macos/Build/Products/Release/repas_courses.app \
+            -ov -format UDZO \
+            "dist/repas-courses-${{ needs.version.outputs.tag }}-macos.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*.dmg
+
+  ios:
+    needs: version
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build ios --release --no-codesign
+      - name: Créer le fichier IPA
+        run: |
+          mkdir -p dist Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qry "dist/repas-courses-${{ needs.version.outputs.tag }}-ios.ipa" Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios
+          path: dist/*.ipa
+
+  publier:
+    needs: [version, android, windows, linux, macos, ios]
+    if: always() && needs.version.outputs.tag != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: fichiers
+          merge-multiple: true
+      - name: Lister les fichiers
+        run: ls -l fichiers
+      - name: Mettre à jour la version
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          name: Version ${{ needs.version.outputs.tag }}
+          make_latest: true
+          files: fichiers/*
+          fail_on_unmatched_files: false
+          body: |
+            Application Repas et courses, version ${{ needs.version.outputs.tag }}.
+            Sans compte, sans serveur, sans internet.
+
+            - `*-android.apk` : Android 7.0 et plus. Ouvrir le fichier et autoriser l'installation.
+            - `*-windows-setup.exe` : installeur Windows (double-clic, puis Suivant).
+            - `*-macos.dmg` : macOS. Ouvrir le DMG, glisser l'application dans Applications.
+            - `*-linux-x64.tar.gz` : Linux. Décompresser, puis lancer `bundle/repas_courses`.
+            - `*-ios.ipa` : iOS, non signé. Installer avec un outil de sideload.
+
+            Les fichiers macOS et iOS ne sont pas signés par Apple. Au premier lancement,
+            faire un clic droit sur l'application puis « Ouvrir ».
