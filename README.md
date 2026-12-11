@@ -23,18 +23,32 @@ obtenir une liste de courses triée par rayon.
 Les fichiers installables sont sur la page
 [Releases](https://github.com/Warfare01/repas-courses/releases/latest) :
 
-- `repas-courses-1.0-android.apk` : application Android.
-- `repas-courses-1.0-web.zip` : version web hors ligne, à décompresser.
+- `repas-courses-v1.0-windows-setup.exe` : installeur Windows.
+- `repas-courses-v1.0-android.apk` : application Android.
+- `repas-courses-v1.0-macos.dmg` : application macOS.
+- `repas-courses-v1.0-linux-x64.tar.gz` : application Linux.
+- `repas-courses-v1.0-ios.ipa` : application iOS, non signée.
+- `repas-courses-v1.0-web.zip` : version web hors ligne.
 
-## Télécharger et installer
+## Installer
+
+### Windows (fichier EXE)
+
+1. Télécharger `repas-courses-v1.0-windows-setup.exe`.
+2. Double-cliquer sur le fichier.
+3. Si Windows SmartScreen affiche un avertissement : **Informations
+   complémentaires**, puis **Exécuter quand même**.
+4. Suivre l'installeur : **Suivant**, puis **Installer**.
+5. Lancer **Repas et courses** depuis le menu Démarrer.
+
+Windows 10 ou 11, en 64 bits. L'installeur copie l'application, ajoute une
+entrée dans le menu Démarrer et propose un raccourci sur le Bureau. Pour
+désinstaller : **Paramètres**, **Applications**, **Repas et courses**,
+**Désinstaller**. Les données restent dans le profil Windows.
 
 ### Android (fichier APK)
 
-Le fichier est aussi dans le dépôt :
-[dist/repas-courses-android.apk](dist/repas-courses-android.apk).
-
-1. Ouvrir la page [Releases](https://github.com/Warfare01/repas-courses/releases/latest)
-   et télécharger `repas-courses-1.0-android.apk`.
+1. Télécharger `repas-courses-v1.0-android.apk`.
 2. Copier le fichier sur le téléphone (câble USB, ou téléchargement direct).
 3. Ouvrir le fichier depuis le téléphone.
 4. Si Android le demande, autoriser l'installation depuis cette source, puis
@@ -48,26 +62,43 @@ Remarque : ce fichier est signé avec la clé de débogage de Flutter. Il
 s'installe très bien, mais il faut créer une clé de signature avant une
 publication sur le Play Store.
 
-### Windows (fichier EXE)
+### macOS (fichier DMG)
 
-Le fichier n'est pas dans la version 1.0. Le build Windows a besoin de deux
-éléments sur la machine de compilation : le mode développeur Windows (les
-plugins Flutter utilisent des liens symboliques) et le composant C++ ATL de
-Visual Studio. Voir « Construire le fichier EXE » plus bas.
+1. Télécharger `repas-courses-v1.0-macos.dmg`.
+2. Ouvrir le fichier, puis glisser **Repas et courses** dans **Applications**.
+3. Premier lancement : clic droit sur l'application, puis **Ouvrir**.
 
-Quand le dossier est produit, il contient `repas_courses.exe`, les DLL et le
-dossier `data`. Pour l'installer :
+L'application n'est pas signée par Apple. Sans le clic droit, macOS affiche un
+message de sécurité et refuse le lancement.
 
-1. Copier le dossier complet sur l'ordinateur, ou décompresser le `.zip`.
-2. Garder tous les fichiers ensemble : le `.exe` ne marche pas tout seul.
-3. Double-cliquer sur `repas_courses.exe`.
-4. Si Windows SmartScreen affiche un avertissement : **Informations
-   complémentaires**, puis **Exécuter quand même**.
+### Linux (fichier TAR.GZ)
 
-Les données sont enregistrées dans le profil Windows, donc une mise à jour se
-fait en remplaçant le dossier sans perdre les plats et les repas. Pour une
-entrée dans le menu Démarrer, faire un clic droit sur `repas_courses.exe` puis
-**Créer un raccourci**.
+1. Télécharger `repas-courses-v1.0-linux-x64.tar.gz`.
+2. Décompresser : `tar -xzf repas-courses-v1.0-linux-x64.tar.gz`.
+3. Lancer `bundle/repas_courses`.
+
+Les bibliothèques GTK 3 doivent être installées sur la machine.
+
+### iOS (fichier IPA)
+
+Le fichier `.ipa` n'est pas signé. iOS refuse une application non signée : il
+faut une signature Apple (compte gratuit ou payant) et un outil comme AltStore,
+SideStore ou Xcode pour l'installer sur un iPhone.
+
+## Compilation automatique
+
+Le fichier `.github/workflows/build.yml` construit les versions sur GitHub
+Actions, sans machine locale :
+
+- Android (APK), Windows (EXE et installeur Inno Setup), Linux (tar.gz), macOS
+  (DMG) et iOS (IPA non signé).
+- Les fichiers sont joints à la version GitHub (page Releases).
+
+Pour lancer la compilation à la main : onglet **Actions**, **Construire les
+versions**, **Run workflow**, puis un tag de version (par exemple `v1.0`). Un
+envoi de tag `v1.0` déclenche aussi la compilation.
+
+L'installeur Windows est décrit dans `installer/windows/repas_courses.iss`.
 
 ## Construire le fichier EXE (Windows)
 
@@ -97,7 +128,7 @@ flutter build web --release --no-web-resources-cdn
 ```
 
 Pour la version prête à partager, le fichier
-`repas-courses-1.0-web.zip` de la page Releases contient déjà ce dossier.
+`repas-courses-v1.0-web.zip` de la page Releases contient déjà ce dossier.
 
 Le dossier `build/web` est autonome : CanvasKit et la police Roboto sont
 embarqués, donc la version web fonctionne hors ligne après la première visite.
