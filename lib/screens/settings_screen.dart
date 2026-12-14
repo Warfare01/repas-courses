@@ -500,7 +500,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const Text(
                     'Les deux appareils doivent être sur le même Wi-Fi. Les '
                     'données passent directement de l\'un à l\'autre, sans '
-                    'internet et sans compte.',
+                    'internet et sans compte. Elles sont chiffrées avec le '
+                    'code : un autre appareil du Wi-Fi ne peut pas les lire.',
                     style: TextStyle(fontSize: 13),
                   ),
                   const SizedBox(height: 12),
@@ -742,8 +743,9 @@ class _SyncAddress extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            'Sur l\'autre appareil : Réglages, Synchroniser deux appareils, '
-            'Envoyer vers un autre appareil.',
+            'Le code sert de clé de chiffrement : il n\'est jamais envoyé sur '
+            'le réseau. Sur l\'autre appareil : Réglages, Synchroniser deux '
+            'appareils, Envoyer vers un autre appareil.',
             style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
           ),
         ],

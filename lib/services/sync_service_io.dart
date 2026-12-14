@@ -3,16 +3,22 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:cryptography/cryptography.dart';
+
 import '../models.dart';
 import '../store.dart';
 import 'sync_result.dart';
 
 /// Synchronisation directe entre deux appareils du même réseau Wi-Fi.
 ///
-/// Un appareil ouvre une petite réception (serveur HTTP local), l'autre lui
-/// envoie ses données. Aucun serveur extérieur, aucune donnée sur internet.
+/// Un appareil ouvre une petite réception (serveur local), l'autre lui envoie
+/// ses données. Aucun serveur extérieur, aucune donnée sur internet.
+///
+/// Les deux messages sont chiffrés (AES-256-GCM) avec une clé fabriquée à
+/// partir du code à 6 chiffres et d'un sel aléatoire : le code ne circule
+/// jamais et un appareil du Wi-Fi ne peut pas lire les plats.
 class SyncService {
-  SyncService._(this._server, this.code, this.addresses);
+  SyncService._(this._server, this._cipher, this.code, this.addresses);
 
   static const int _preferredPort = 8737;
   static const int _maxBodyBytes = 12 * 1024 * 1024;
@@ -21,6 +27,10 @@ class SyncService {
   static SyncService? current;
 
   final HttpServer _server;
+  final _SyncCipher _cipher;
+
+  /// Codes déjà utilisés, pour refuser un message renvoyé en boucle.
+  final Set<String> _seenNonces = <String>{};
 
   /// Code à taper sur l'autre appareil.
   final String code;
@@ -55,8 +65,12 @@ class SyncService {
     } on SocketException {
       server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
     }
-    final SyncService service =
-        SyncService._(server, code, await _localAddresses());
+    final SyncService service = SyncService._(
+      server,
+      _SyncCipher(_randomBytes(16)),
+      code,
+      await _localAddresses(),
+    );
     service._listen(store, onSynced);
     current = service;
     return service;
@@ -73,41 +87,87 @@ class SyncService {
   void _listen(AppStore store, void Function(ImportOutcome outcome)? onSynced) {
     _server.listen((HttpRequest request) async {
       final HttpResponse response = request.response;
+
+      Future<void> refuse(int status, String error) async {
+        response.statusCode = status;
+        response.headers.contentType = ContentType.json;
+        response.write(jsonEncode(<String, String>{'error': error}));
+        await response.close();
+      }
+
       try {
-        if (request.method != 'POST' || request.uri.path != '/sync') {
+        final String path = request.uri.path;
+
+        // Sel de la séance : l'autre appareil en a besoin pour fabriquer la clé.
+        if (request.method == 'GET' && path == '/info') {
+          response.headers.contentType = ContentType.json;
+          response.write(
+            jsonEncode(<String, dynamic>{
+              'app': 'repas-courses',
+              'v': 1,
+              'salt': base64Encode(_cipher.salt),
+            }),
+          );
+          await response.close();
+          return;
+        }
+
+        if (request.method != 'POST' || path != '/sync') {
           response.statusCode = HttpStatus.notFound;
           await response.close();
           return;
         }
-        if (request.headers.value('x-repas-code') != code) {
-          response.statusCode = HttpStatus.forbidden;
-          response.headers.contentType = ContentType.json;
-          response.write(jsonEncode(<String, String>{'error': 'code'}));
-          await response.close();
-          return;
-        }
+
         final int length = request.contentLength;
         if (length > _maxBodyBytes) {
           response.statusCode = HttpStatus.requestEntityTooLarge;
           await response.close();
           return;
         }
+
         final String body = await utf8.decoder.bind(request).join();
-        final dynamic decoded = jsonDecode(body);
-        if (decoded is! Map<String, dynamic> ||
-            decoded['data'] is! Map<String, dynamic>) {
-          response.statusCode = HttpStatus.badRequest;
-          await response.close();
+        dynamic decoded;
+        try {
+          decoded = jsonDecode(body);
+        } on FormatException {
+          await refuse(HttpStatus.badRequest, 'format');
           return;
         }
-        final AppData incoming =
-            AppData.fromJson(decoded['data'] as Map<String, dynamic>);
+
+        final SecretKey key = await _cipher.keyFor(code);
+        final Map<String, dynamic>? message = await _SyncCipher.open(
+          decoded,
+          key,
+        );
+        if (message == null) {
+          // Le message ne s'ouvre pas : code faux, ou message modifié en route.
+          await refuse(HttpStatus.forbidden, 'code');
+          return;
+        }
+
+        final dynamic nonce = message['nonce'];
+        if (nonce is! String || nonce.isEmpty || !_seenNonces.add(nonce)) {
+          await refuse(HttpStatus.forbidden, 'replay');
+          return;
+        }
+
+        final dynamic payload = message['data'];
+        if (payload is! Map<String, dynamic>) {
+          await refuse(HttpStatus.badRequest, 'data');
+          return;
+        }
+
+        final AppData incoming = AppData.fromJson(payload);
         final ImportOutcome outcome = store.importData(incoming, merge: true);
-        final Map<String, dynamic> reply = <String, dynamic>{
-          'data': store.exportData().toJson(),
-          'dishes': outcome.dishCount,
-          'meals': outcome.mealCount,
-        };
+        final Map<String, dynamic> reply = await _SyncCipher.seal(
+          <String, dynamic>{
+            'nonce': nonce,
+            'data': store.exportData().toJson(),
+            'dishes': outcome.dishCount,
+            'meals': outcome.mealCount,
+          },
+          key,
+        );
         response.headers.contentType = ContentType.json;
         response.write(jsonEncode(reply));
         await response.close();
@@ -135,17 +195,57 @@ class SyncService {
         'Adresse invalide. Exemple : 192.168.1.12:8737',
       );
     }
+    const String unreadable = 'Réponse illisible de l\'autre appareil.';
+    final String trimmedCode = code.trim();
     final HttpClient client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 6);
     try {
+      // 1. Sel de la séance sur l'autre appareil.
+      final HttpClientRequest infoRequest = await client
+          .getUrl(uri.replace(path: '/info'))
+          .timeout(const Duration(seconds: 10));
+      final HttpClientResponse infoResponse =
+          await infoRequest.close().timeout(const Duration(seconds: 15));
+      if (infoResponse.statusCode == HttpStatus.notFound) {
+        await infoResponse.drain<void>();
+        return SyncSendResult.error(
+          'L\'autre appareil n\'utilise pas la même version de l\'application. '
+          'Mets à jour les deux appareils, puis réessaie.',
+        );
+      }
+      if (infoResponse.statusCode != HttpStatus.ok) {
+        await infoResponse.drain<void>();
+        return SyncSendResult.error(
+          'L\'autre appareil a répondu avec l\'erreur '
+          '${infoResponse.statusCode}.',
+        );
+      }
+      final dynamic info = _tryJson(
+        await infoResponse.transform(utf8.decoder).join(),
+      );
+      if (info is! Map<String, dynamic> || info['salt'] is! String) {
+        return SyncSendResult.error(unreadable);
+      }
+      final List<int> salt;
+      try {
+        salt = base64Decode(info['salt'] as String);
+      } on FormatException {
+        return SyncSendResult.error(unreadable);
+      }
+
+      // 2. Clé secrète à partir du code, puis envoi chiffré.
+      final _SyncCipher cipher = _SyncCipher(salt);
+      final SecretKey key = await cipher.keyFor(trimmedCode);
+      final String nonce = base64Encode(_randomBytes(16));
+      final Map<String, dynamic> body = await _SyncCipher.seal(
+        <String, dynamic>{'nonce': nonce, 'data': data.toJson()},
+        key,
+      );
       final HttpClientRequest request = await client
           .postUrl(uri)
           .timeout(const Duration(seconds: 10));
-      request.headers.set('x-repas-code', code.trim());
       request.headers.contentType = ContentType.json;
-      request.write(
-        jsonEncode(<String, dynamic>{'code': code.trim(), 'data': data.toJson()}),
-      );
+      request.write(jsonEncode(body));
       final HttpClientResponse response =
           await request.close().timeout(const Duration(seconds: 30));
       final String text = await response.transform(utf8.decoder).join();
@@ -159,14 +259,20 @@ class SyncService {
           'L\'autre appareil a répondu avec l\'erreur ${response.statusCode}.',
         );
       }
-      final dynamic decoded = jsonDecode(text);
-      if (decoded is! Map<String, dynamic> ||
-          decoded['data'] is! Map<String, dynamic>) {
-        return SyncSendResult.error('Réponse illisible de l\'autre appareil.');
-      }
-      return SyncSendResult.ok(
-        AppData.fromJson(decoded['data'] as Map<String, dynamic>),
+
+      // 3. Réponse chiffrée avec la même clé.
+      final Map<String, dynamic>? reply = await _SyncCipher.open(
+        _tryJson(text),
+        key,
       );
+      if (reply == null || reply['nonce'] != nonce) {
+        return SyncSendResult.error(unreadable);
+      }
+      final dynamic payload = reply['data'];
+      if (payload is! Map<String, dynamic>) {
+        return SyncSendResult.error(unreadable);
+      }
+      return SyncSendResult.ok(AppData.fromJson(payload));
     } on TimeoutException {
       return SyncSendResult.error(
         'L\'autre appareil ne répond pas. Vérifie qu\'il attend et que le '
@@ -180,6 +286,14 @@ class SyncService {
       return SyncSendResult.error('Échec de l\'envoi : $error');
     } finally {
       client.close(force: true);
+    }
+  }
+
+  static dynamic _tryJson(String text) {
+    try {
+      return jsonDecode(text);
+    } on FormatException {
+      return null;
     }
   }
 
@@ -230,4 +344,94 @@ class SyncService {
     }
     return buffer.toString();
   }
+}
+
+/// Chiffrement de l'échange entre deux appareils.
+///
+/// Le code à 6 chiffres ne circule jamais. Il fabrique une clé avec
+/// PBKDF2-HMAC-SHA256 et un sel aléatoire, puis les messages passent en
+/// AES-256-GCM : sans le code, un appareil du Wi-Fi ne peut pas lire les plats,
+/// et un message modifié est refusé.
+class _SyncCipher {
+  _SyncCipher(this.salt);
+
+  /// Nombre de tours de PBKDF2 : ralentit un essai de codes au hasard.
+  static const int _iterations = 100000;
+
+  static final AesGcm _aes = AesGcm.with256bits();
+  static final Pbkdf2 _pbkdf2 = Pbkdf2(
+    macAlgorithm: Hmac.sha256(),
+    iterations: _iterations,
+    bits: 256,
+  );
+
+  final List<int> salt;
+  SecretKey? _key;
+  String? _keyCode;
+
+  Future<SecretKey> keyFor(String code) async {
+    final SecretKey? cached = _key;
+    if (cached != null && _keyCode == code) {
+      return cached;
+    }
+    final SecretKey key = await _pbkdf2.deriveKey(
+      secretKey: SecretKey(utf8.encode(code)),
+      nonce: salt,
+    );
+    _key = key;
+    _keyCode = code;
+    return key;
+  }
+
+  /// Chiffre un message et renvoie son enveloppe en JSON.
+  static Future<Map<String, dynamic>> seal(
+    Map<String, dynamic> payload,
+    SecretKey key,
+  ) async {
+    final SecretBox box = await _aes.encrypt(
+      utf8.encode(jsonEncode(payload)),
+      secretKey: key,
+    );
+    return <String, dynamic>{
+      'iv': base64Encode(box.nonce),
+      'ct': base64Encode(box.cipherText),
+      'mac': base64Encode(box.mac.bytes),
+    };
+  }
+
+  /// Ouvre une enveloppe reçue. Renvoie `null` si le code est faux ou si le
+  /// message a été modifié en route.
+  static Future<Map<String, dynamic>?> open(
+    dynamic raw,
+    SecretKey key,
+  ) async {
+    if (raw is! Map<String, dynamic>) {
+      return null;
+    }
+    final dynamic iv = raw['iv'];
+    final dynamic cipherText = raw['ct'];
+    final dynamic mac = raw['mac'];
+    if (iv is! String || cipherText is! String || mac is! String) {
+      return null;
+    }
+    try {
+      final List<int> clear = await _aes.decrypt(
+        SecretBox(
+          base64Decode(cipherText),
+          nonce: base64Decode(iv),
+          mac: Mac(base64Decode(mac)),
+        ),
+        secretKey: key,
+      );
+      final dynamic decoded = jsonDecode(utf8.decode(clear));
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+List<int> _randomBytes(int length) {
+  final Random random = Random.secure();
+  return List<int>.generate(length, (_) => random.nextInt(256));
 }

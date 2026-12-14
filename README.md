@@ -229,8 +229,18 @@ internet et sans compte.
 
 - Le code protège l'échange : un appareil sans le bon code est refusé.
 - Rien ne passe par internet : la connexion reste sur le réseau local.
-- Les données ne sont pas chiffrées sur le réseau local. Ne synchronise pas sur
-  un Wi-Fi public.
+- Les données sont chiffrées pendant l'échange, en AES-256-GCM. La clé est
+  fabriquée à partir du code et d'un sel aléatoire (PBKDF2-HMAC-SHA256,
+  100 000 tours). Le code circule seulement de l'écran à la main : il n'est
+  jamais envoyé sur le réseau.
+- La connexion elle-même reste en HTTP simple, sur le réseau local. Le contenu
+  est chiffré, mais un ordinateur du même Wi-Fi peut voir qu'un échange a lieu.
+- Un message refusé (code faux, ou message modifié en route) n'est pas
+  appliqué, et un message déjà reçu n'est pas rejoué.
+- Le code est court : garde la réception ouverte seulement le temps de
+  l'échange, puis appuie sur **Arrêter la réception**.
+- Évite un Wi-Fi public : un appareil du réseau peut essayer des codes au
+  hasard pendant que la réception est ouverte.
 - Sur Windows, autoriser l'application dans le pare-feu la première fois.
 - Dans le navigateur, la synchronisation n'est pas disponible : utiliser un
   fichier ou le texte.
