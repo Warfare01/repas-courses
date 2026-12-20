@@ -240,10 +240,13 @@ class SyncService {
 
           List<int>? rawBody;
           try {
+            // 10 s sans rien recevoir, et 30 s au total même si l'appareil
+            // envoie de petits morceaux pour rester ouvert.
             rawBody = await _readBytes(
               request,
               _maxBodyBytes,
-              timeout: const Duration(seconds: 15),
+              idleTimeout: const Duration(seconds: 10),
+              totalTimeout: const Duration(seconds: 30),
             );
           } on TimeoutException {
             release();
@@ -517,18 +520,27 @@ class SyncService {
 
 /// Lit un flux d'octets sans jamais dépasser [maxBytes].
 ///
+/// - [idleTimeout] : délai maximal sans recevoir un octet ;
+/// - [totalTimeout] : durée maximale de toute la lecture, même si des petits
+///   morceaux arrivent sans arrêt.
+///
 /// Renvoie `null` si le flux est trop gros ou coupé, et lève [TimeoutException]
-/// si plus rien n'arrive pendant [timeout].
+/// si l'un des délais est dépassé.
 Future<List<int>?> _readBytes(
   Stream<List<int>> stream,
   int maxBytes, {
-  Duration? timeout,
+  Duration? idleTimeout,
+  Duration? totalTimeout,
 }) async {
   final BytesBuilder builder = BytesBuilder(copy: false);
   final Stream<List<int>> source =
-      timeout == null ? stream : stream.timeout(timeout);
+      idleTimeout == null ? stream : stream.timeout(idleTimeout);
+  final Stopwatch clock = Stopwatch()..start();
   try {
     await for (final List<int> chunk in source) {
+      if (totalTimeout != null && clock.elapsed > totalTimeout) {
+        throw TimeoutException('Lecture trop longue', totalTimeout);
+      }
       if (builder.length + chunk.length > maxBytes) {
         return null;
       }
@@ -542,16 +554,18 @@ Future<List<int>?> _readBytes(
   return builder.takeBytes();
 }
 
-/// Lit une réponse texte avec une limite de taille.
+/// Lit une réponse texte avec une limite de taille et de durée.
 Future<String?> _readResponseText(
   HttpClientResponse response,
   int maxBytes, {
-  Duration timeout = const Duration(seconds: 30),
+  Duration idleTimeout = const Duration(seconds: 15),
+  Duration totalTimeout = const Duration(seconds: 60),
 }) async {
   final List<int>? bytes = await _readBytes(
     response,
     maxBytes,
-    timeout: timeout,
+    idleTimeout: idleTimeout,
+    totalTimeout: totalTimeout,
   );
   if (bytes == null) {
     return null;

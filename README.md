@@ -258,10 +258,12 @@ internet et sans compte.
 - Le code protège l'échange : un appareil sans le bon code est refusé.
 - Rien ne passe par internet : la connexion reste sur le réseau local.
 - La réception n'écoute que sur une seule adresse locale : celle du Wi-Fi en
-  priorité, sinon celle du câble. Les interfaces virtuelles connues (VPN,
-  machines virtuelles, conteneurs) et les adresses 100.64.0.0/10 sont
-  ignorées. Si l'appareil n'a qu'un VPN comme réseau, aucune adresse n'est
-  proposée.
+  priorité, sinon celle du câble. Seules les adresses privées d'un réseau
+  local sont acceptées (10.x.x.x, 172.16 à 172.31.x.x, 192.168.x.x). Les
+  interfaces virtuelles connues (VPN, machines virtuelles, conteneurs) sont
+  ignorées, ainsi que toutes les autres plages. Si l'appareil n'a qu'un VPN
+  comme réseau, ou un réseau qui n'utilise pas ces plages privées, aucune
+  adresse n'est proposée.
 - Les données sont chiffrées pendant l'échange, en AES-256-GCM. La clé est
   fabriquée à partir du code et d'un sel aléatoire (PBKDF2-HMAC-SHA256,
   210 000 tours). Le code circule seulement de l'écran à la main : il n'est
@@ -270,7 +272,9 @@ internet et sans compte.
   30 secondes (les autres appareils ne sont pas bloqués). Seuls les échecs de
   déchiffrement comptent : une requête mal formée, trop grosse ou venue d'une
   page web est refusée sans compter comme un essai. Au plus 64 appareils sont
-  suivis à la fois ; au-delà, un nouvel appareil est refusé.
+  suivis à la fois ; au-delà, un nouvel appareil est refusé. Un corps de
+  requête qui reste ouvert plus de 10 secondes sans rien envoyer, ou plus de
+  30 secondes au total, est refusé aussi.
 - La connexion elle-même reste en HTTP simple, sur le réseau local. Le contenu
   est chiffré, mais un ordinateur du même Wi-Fi peut voir qu'un échange a lieu.
 - Un message refusé (code faux, ou message modifié en route) n'est pas

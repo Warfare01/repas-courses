@@ -49,4 +49,41 @@ void main() {
     ]);
     expect(picked?.address, '10.0.0.8');
   });
+
+  test('refuse les adresses publiques et les plages spéciales', () {
+    for (final String ip in <String>[
+      '8.8.8.8',
+      '203.0.113.5',
+      '172.15.0.1',
+      '172.32.0.1',
+      '192.169.0.1',
+      '169.254.10.2',
+      '100.126.193.57',
+      '224.0.0.1',
+      '0.0.0.0',
+      '127.0.0.1',
+    ]) {
+      expect(
+        pickSyncAddress(<SyncInterface>[
+          SyncInterface('Ethernet', <InternetAddress>[v4(ip)]),
+        ]),
+        isNull,
+        reason: ip,
+      );
+    }
+  });
+
+  test('accepte les trois plages privées', () {
+    for (final String ip in <String>[
+      '10.1.2.3',
+      '172.16.0.1',
+      '172.31.255.254',
+      '192.168.0.10',
+    ]) {
+      final InternetAddress? picked = pickSyncAddress(<SyncInterface>[
+        SyncInterface('Ethernet', <InternetAddress>[v4(ip)]),
+      ]);
+      expect(picked?.address, ip, reason: ip);
+    }
+  });
 }

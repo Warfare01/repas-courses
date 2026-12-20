@@ -29,30 +29,29 @@ final RegExp _wiredName = RegExp(
   caseSensitive: false,
 );
 
-/// Vrai pour une adresse IPv4 joignable sur le réseau local de la maison.
+/// Vrai seulement pour une adresse privée (RFC 1918), celle d'un réseau local
+/// de maison : 10.0.0.0/8, 172.16.0.0/12 ou 192.168.0.0/16.
+///
+/// Tout le reste est refusé : adresses publiques, lien local (169.254.x),
+/// NAT opérateur et VPN (100.64.0.0/10), multicast, boucle locale.
 bool _usable(InternetAddress address) {
-  if (address.type != InternetAddressType.IPv4 ||
-      address.isLoopback ||
-      address.isMulticast) {
+  if (address.type != InternetAddressType.IPv4 || address.isLoopback) {
     return false;
   }
   final List<int> bytes = address.rawAddress;
   if (bytes.length != 4) {
     return false;
   }
-  // 0.0.0.0/8 (inutilisable), 224.0.0.0/4 et plus (multicast, réservé).
-  if (bytes[0] == 0 || bytes[0] >= 224) {
-    return false;
+  if (bytes[0] == 10) {
+    return true; // 10.0.0.0/8
   }
-  // 169.254.0.0/16 : adresse automatique sans routeur.
-  if (bytes[0] == 169 && bytes[1] == 254) {
-    return false;
+  if (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) {
+    return true; // 172.16.0.0/12
   }
-  // 100.64.0.0/10 : NAT opérateur et VPN (Tailscale, WARP...).
-  if (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127) {
-    return false;
+  if (bytes[0] == 192 && bytes[1] == 168) {
+    return true; // 192.168.0.0/16
   }
-  return true;
+  return false;
 }
 
 /// Choisit l'adresse locale de la réception : le Wi-Fi d'abord, puis le câble,
