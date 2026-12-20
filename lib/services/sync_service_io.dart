@@ -27,8 +27,12 @@ class SyncService {
   static const int _maxInfoBytes = 4096;
   static const int _maxReplyBytes = 16 * 1024 * 1024;
   static const int _maxFailures = 5;
-  static const Duration _lockoutDuration = Duration(seconds: 30);
+  static const int _maxSources = 64;
   static const int _maxSeenNonces = 512;
+
+  /// Durée du blocage d'un appareil après [_maxFailures] essais ratés.
+  /// Modifiable par les tests.
+  static Duration lockoutDuration = const Duration(seconds: 30);
 
   /// Réception en cours sur cet appareil, s'il y en a une.
   static SyncService? current;
@@ -42,9 +46,9 @@ class SyncService {
   /// Codes déjà utilisés, pour refuser un message renvoyé en boucle.
   final LinkedHashSet<String> _seenNonces = LinkedHashSet<String>();
 
-  /// Protection contre les essais de codes au hasard.
-  int _failures = 0;
-  DateTime? _lockedUntil;
+  /// Protection contre les essais de codes au hasard, par adresse source :
+  /// un appareil qui se trompe ne bloque pas les autres.
+  final Map<String, _Attempts> _attempts = <String, _Attempts>{};
 
   /// Code à taper sur l'autre appareil.
   final String code;
@@ -100,27 +104,6 @@ class SyncService {
     await _server.close(force: true);
   }
 
-  bool _isLocked() {
-    final DateTime? until = _lockedUntil;
-    if (until == null) {
-      return false;
-    }
-    if (DateTime.now().isAfter(until)) {
-      _lockedUntil = null;
-      _failures = 0;
-      return false;
-    }
-    return true;
-  }
-
-  void _recordFailure() {
-    _failures++;
-    if (_failures >= _maxFailures) {
-      _lockedUntil = DateTime.now().add(_lockoutDuration);
-      _failures = 0;
-    }
-  }
-
   void _listen(AppStore store, void Function(ImportOutcome outcome)? onSynced) {
     _server.listen((HttpRequest request) async {
       final HttpResponse response = request.response;
@@ -163,10 +146,35 @@ class SyncService {
           return;
         }
 
-        if (_isLocked()) {
+        // Essai réservé tout de suite, avant le premier await : une rafale
+        // de requêtes simultanées ne peut pas dépasser la limite.
+        final String source =
+            request.connectionInfo?.remoteAddress.address ?? 'inconnu';
+        final DateTime now = DateTime.now();
+        if (_attempts.length >= _maxSources) {
+          _attempts.removeWhere(
+            (String _, _Attempts entry) => !entry.isActive(now),
+          );
+        }
+        final _Attempts attempts =
+            _attempts.putIfAbsent(source, _Attempts.new);
+        final DateTime? lockedUntil = attempts.lockedUntil;
+        if (lockedUntil != null && now.isBefore(lockedUntil)) {
           await refuse(HttpStatus.tooManyRequests, 'locked');
           return;
         }
+        if (lockedUntil != null) {
+          // Le blocage est fini : on repart de zéro.
+          attempts.lockedUntil = null;
+          attempts.failures = 0;
+        }
+        if (attempts.failures >= _maxFailures) {
+          attempts.failures = 0;
+          attempts.lockedUntil = now.add(lockoutDuration);
+          await refuse(HttpStatus.tooManyRequests, 'locked');
+          return;
+        }
+        attempts.failures++;
 
         final String mimeType =
             request.headers.contentType?.mimeType.toLowerCase() ?? '';
@@ -201,7 +209,7 @@ class SyncService {
         );
         if (message == null) {
           // Le message ne s'ouvre pas : code faux, ou message modifié en route.
-          _recordFailure();
+          // L'essai reste compté jusqu'au prochain envoi réussi.
           await refuse(HttpStatus.forbidden, 'code');
           return;
         }
@@ -217,7 +225,7 @@ class SyncService {
         if (_seenNonces.length > _maxSeenNonces) {
           _seenNonces.remove(_seenNonces.first);
         }
-        _failures = 0;
+        attempts.failures = 0;
 
         final dynamic payload = message['data'];
         if (payload is! Map<String, dynamic>) {
@@ -480,21 +488,12 @@ class _SyncCipher {
   );
 
   final List<int> salt;
-  SecretKey? _key;
-  String? _keyCode;
 
-  Future<SecretKey> keyFor(String code) async {
-    final SecretKey? cached = _key;
-    if (cached != null && _keyCode == code) {
-      return cached;
-    }
-    final SecretKey key = await _pbkdf2.deriveKey(
+  Future<SecretKey> keyFor(String code) {
+    return _pbkdf2.deriveKey(
       secretKey: SecretKey(utf8.encode(code)),
       nonce: salt,
     );
-    _key = key;
-    _keyCode = code;
-    return key;
   }
 
   /// Chiffre un message et renvoie son enveloppe en JSON.
@@ -543,6 +542,15 @@ class _SyncCipher {
       return null;
     }
   }
+}
+
+/// Essais d'envoi d'une même adresse source.
+class _Attempts {
+  int failures = 0;
+  DateTime? lockedUntil;
+
+  bool isActive(DateTime now) =>
+      failures > 0 || (lockedUntil != null && now.isBefore(lockedUntil!));
 }
 
 List<int> _randomBytes(int length) {

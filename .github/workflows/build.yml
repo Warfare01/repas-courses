@@ -28,13 +28,23 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Calculer la version
         id: tag
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          TAG="${{ inputs.release_tag }}"
-          if [ -z "$TAG" ]; then TAG="${GITHUB_REF_NAME}"; fi
+          TAG="$INPUT_TAG"
+          # Lancement à la main sans tag : on ne prend le nom que si l'on
+          # part d'un tag. Depuis main, aucun tag : simple artefact.
+          if [ -z "$TAG" ] && [ "$REF_TYPE" = "tag" ]; then TAG="$REF_NAME"; fi
+          if [ -n "$TAG" ] && ! printf '%s' "$TAG" | grep -qE '^v[0-9][0-9A-Za-z._-]*$'; then
+            echo "Tag invalide : $TAG (attendu : v1.2 par exemple)" >&2
+            exit 1
+          fi
           NUM=$(grep '^version:' pubspec.yaml | sed 's/version: //' | sed 's/+.*//')
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "num=$NUM" >> "$GITHUB_OUTPUT"
-          echo "Version : $TAG ($NUM)"
+          echo "Version : ${TAG:-aucune} ($NUM)"
 
   android:
     needs: version

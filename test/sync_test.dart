@@ -39,6 +39,8 @@ void main() {
     expect(result.isOk, isTrue, reason: result.message);
     expect(result.data!.dishes.length, 2);
     expect(host.data.dishes.length, 2);
+    expect(service.code.length, 8);
+    expect(RegExp(r'^[0-9]{8}$').hasMatch(service.code), isTrue);
   });
 
   test('un mauvais code est refusé', () async {
@@ -139,5 +141,72 @@ void main() {
     expect(blocked.isOk, isFalse);
     expect(blocked.message, contains('Trop d\'essais'));
     expect(host.data.dishes.length, 1);
+  });
+
+  test('une rafale de codes faux ne dépasse pas la limite', () async {
+    final AppStore host = storeWith('Soupe');
+    final AppStore guest = storeWith('Tarte');
+    final SyncService service = await SyncService.start(store: host);
+    addTearDown(service.stop);
+    final String wrongCode =
+        service.code == '00000000' ? '11111111' : '00000000';
+
+    final List<SyncSendResult> results = await Future.wait(
+      <Future<SyncSendResult>>[
+        for (int index = 0; index < 10; index++)
+          SyncService.send(
+            data: guest.exportData(),
+            address: '127.0.0.1:${service.port}',
+            code: wrongCode,
+          ),
+      ],
+    );
+    final int wrongAttempts = results
+        .where((SyncSendResult r) => (r.message ?? '').contains('Code faux'))
+        .length;
+    final int blocked = results
+        .where(
+          (SyncSendResult r) => (r.message ?? '').contains('Trop d\'essais'),
+        )
+        .length;
+    expect(wrongAttempts, lessThanOrEqualTo(5));
+    expect(blocked, 10 - wrongAttempts);
+    expect(host.data.dishes.length, 1);
+  });
+
+  test('le blocage se lève après le délai', () async {
+    final Duration old = SyncService.lockoutDuration;
+    SyncService.lockoutDuration = const Duration(milliseconds: 300);
+    addTearDown(() => SyncService.lockoutDuration = old);
+    final AppStore host = storeWith('Soupe');
+    final AppStore guest = storeWith('Tarte');
+    final SyncService service = await SyncService.start(store: host);
+    addTearDown(service.stop);
+    final String wrongCode =
+        service.code == '00000000' ? '11111111' : '00000000';
+
+    for (int attempt = 0; attempt < 5; attempt++) {
+      await SyncService.send(
+        data: guest.exportData(),
+        address: '127.0.0.1:${service.port}',
+        code: wrongCode,
+      );
+    }
+    final SyncSendResult blocked = await SyncService.send(
+      data: guest.exportData(),
+      address: '127.0.0.1:${service.port}',
+      code: service.code,
+    );
+    expect(blocked.isOk, isFalse);
+    expect(blocked.message, contains('Trop d\'essais'));
+
+    await Future<void>.delayed(const Duration(milliseconds: 450));
+    final SyncSendResult after = await SyncService.send(
+      data: guest.exportData(),
+      address: '127.0.0.1:${service.port}',
+      code: service.code,
+    );
+    expect(after.isOk, isTrue, reason: after.message);
+    expect(host.data.dishes.length, 2);
   });
 }

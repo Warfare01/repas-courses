@@ -13,6 +13,9 @@ class SyncService {
 
   static bool get supported => false;
 
+  /// Même champ que dans l'application installée, pour garder la même API.
+  static Duration lockoutDuration = const Duration(seconds: 30);
+
   int get port => 0;
 
   List<String> get urls => const <String>[];

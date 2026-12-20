@@ -29,8 +29,8 @@ obtenir une liste de courses triée par rayon.
   valeur sûre.
 - La synchronisation Wi-Fi chiffre chaque message (AES-256-GCM, PBKDF2
   210 000 tours, code à 8 chiffres), limite la taille des messages, refuse les
-  requêtes venues d'un navigateur et bloque la réception 30 secondes après
-  5 codes faux.
+  requêtes venues d'un navigateur et bloque l'appareil qui se trompe pendant
+  30 secondes après 5 codes faux.
 - Les écrans ne construisent que ce qui est visible, les notifications et les
   fuseaux horaires ne sont chargés que si un rappel est activé, et les
   sauvegardes sont regroupées pour éviter les écritures inutiles.
@@ -255,8 +255,9 @@ internet et sans compte.
   fabriquée à partir du code et d'un sel aléatoire (PBKDF2-HMAC-SHA256,
   210 000 tours). Le code circule seulement de l'écran à la main : il n'est
   jamais envoyé sur le réseau.
-- Après 5 codes faux, la réception refuse tout pendant 30 secondes. Les
-  messages trop gros et les requêtes venues d'une page web sont refusés.
+- Après 5 codes faux, les envois de cet appareil sont refusés pendant
+  30 secondes (les autres appareils ne sont pas bloqués). Les messages trop
+  gros et les requêtes venues d'une page web sont refusés.
 - La connexion elle-même reste en HTTP simple, sur le réseau local. Le contenu
   est chiffré, mais un ordinateur du même Wi-Fi peut voir qu'un échange a lieu.
 - Un message refusé (code faux, ou message modifié en route) n'est pas

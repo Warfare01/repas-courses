@@ -838,7 +838,7 @@ class _SyncAddress extends StatelessWidget {
           const SizedBox(height: 8),
           Text(
             'Le code sert de clé de chiffrement : il n\'est jamais envoyé sur '
-            'le réseau. Après 5 codes faux, la réception se bloque 30 secondes. '
+            'le réseau. Après 5 codes faux, cet appareil est bloqué 30 secondes. '
             'Sur l\'autre appareil : Réglages, Synchroniser deux appareils, '
             'Envoyer vers un autre appareil.',
             style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
