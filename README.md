@@ -10,13 +10,30 @@ obtenir une liste de courses triée par rayon.
 ## Écrans
 
 - **Semaine** : 7 jours et 3 repas par jour, navigation entre les semaines,
-  résumé du nombre de repas, vidage de la semaine.
-- **Plats** : 60 plats d'exemple modifiables, recherche, formulaire complet
+  résumé du nombre de repas, remplissage automatique des repas vides, copie
+  de la semaine précédente, vidage de la semaine.
+- **Plats** : 60 plats d'exemple modifiables, recherche, filtres par catégorie
+  et favoris, fiche recette (ingrédients et étapes), formulaire complet
   (ingrédients, quantités, unités, rayon, catégorie, étapes).
 - **Courses** : lignes groupées par rayon, rayons réordonnables, cases à cocher,
-  cumul des ingrédients identiques, articles ajoutés à la main, partage en texte.
+  cumul des ingrédients identiques, articles ajoutés à la main, retrait d'une
+  ligne, partage en texte.
 - **Réglages** : nombre de portions, ordre des rayons, rappel hebdomadaire,
-  transferts, mode sombre.
+  transferts, synchronisation Wi-Fi, mode sombre.
+
+## Sécurité et légèreté
+
+- Les fichiers et textes importés sont limités à 5 Mo et leur contenu est
+  nettoyé : noms coupés, quantités ramenées dans des bornes raisonnables,
+  semaines et repas invalides ignorés, types inattendus remplacés par une
+  valeur sûre.
+- La synchronisation Wi-Fi chiffre chaque message (AES-256-GCM, PBKDF2
+  210 000 tours, code à 8 chiffres), limite la taille des messages, refuse les
+  requêtes venues d'un navigateur et bloque la réception 30 secondes après
+  5 codes faux.
+- Les écrans ne construisent que ce qui est visible, les notifications et les
+  fuseaux horaires ne sont chargés que si un rappel est activé, et les
+  sauvegardes sont regroupées pour éviter les écritures inutiles.
 
 ## Télécharger la version 1.0
 
@@ -99,6 +116,11 @@ versions**, **Run workflow**, puis un tag de version (par exemple `v1.0`). Un
 envoi de tag `v1.0` déclenche aussi la compilation.
 
 L'installeur Windows est décrit dans `installer/windows/repas_courses.iss`.
+
+Sécurité de la chaîne : chaque action GitHub est épinglée sur un commit précis
+(un commentaire donne le numéro de version). Le jeton n'a que le droit de
+lecture, sauf pour le travail **publier** qui peut écrire la release. Une
+release n'est publiée que si les cinq compilations réussissent.
 
 ## Construire le fichier EXE (Windows)
 
@@ -219,7 +241,7 @@ internet et sans compte.
 
 1. Sur le premier appareil : **Réglages**, **Synchroniser deux appareils**,
    **Recevoir sur cet appareil**. L'écran affiche une adresse (par exemple
-   `http://192.168.1.12:8737`) et un code à 6 chiffres.
+   `http://192.168.1.12:8737`) et un code à 8 chiffres.
 2. Sur le second appareil : **Envoyer vers un autre appareil**, puis taper
    l'adresse et le code.
 3. Les deux appareils fusionnent les plats, les repas et la liste de courses.
@@ -231,14 +253,16 @@ internet et sans compte.
 - Rien ne passe par internet : la connexion reste sur le réseau local.
 - Les données sont chiffrées pendant l'échange, en AES-256-GCM. La clé est
   fabriquée à partir du code et d'un sel aléatoire (PBKDF2-HMAC-SHA256,
-  100 000 tours). Le code circule seulement de l'écran à la main : il n'est
+  210 000 tours). Le code circule seulement de l'écran à la main : il n'est
   jamais envoyé sur le réseau.
+- Après 5 codes faux, la réception refuse tout pendant 30 secondes. Les
+  messages trop gros et les requêtes venues d'une page web sont refusés.
 - La connexion elle-même reste en HTTP simple, sur le réseau local. Le contenu
   est chiffré, mais un ordinateur du même Wi-Fi peut voir qu'un échange a lieu.
 - Un message refusé (code faux, ou message modifié en route) n'est pas
   appliqué, et un message déjà reçu n'est pas rejoué.
-- Le code est court : garde la réception ouverte seulement le temps de
-  l'échange, puis appuie sur **Arrêter la réception**.
+- Le code de 8 chiffres reste court : garde la réception ouverte seulement
+  le temps de l'échange, puis appuie sur **Arrêter la réception**.
 - Évite un Wi-Fi public : un appareil du réseau peut essayer des codes au
   hasard pendant que la réception est ouverte.
 - Sur Windows, autoriser l'application dans le pare-feu la première fois.

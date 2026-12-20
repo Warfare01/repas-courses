@@ -107,7 +107,10 @@ List<ShoppingGroup> buildShoppingGroups(AppData data, DateTime weekStart) {
     }
   }
 
-  for (ExtraItem item in data.extras[week] ?? <ExtraItem>[]) {
+  final Map<String, ExtraItem> extraById = <String, ExtraItem>{
+    for (ExtraItem item in data.extras[week] ?? <ExtraItem>[]) item.id: item,
+  };
+  for (ExtraItem item in extraById.values) {
     final String key = 'extra:${item.id}';
     totals[key] = _Accumulator(
       item.name.trim(),
@@ -130,12 +133,7 @@ List<ShoppingGroup> buildShoppingGroups(AppData data, DateTime weekStart) {
     bool isChecked = false;
     if (isExtra) {
       extraId = key.substring(6);
-      for (ExtraItem item in data.extras[week] ?? <ExtraItem>[]) {
-        if (item.id == extraId) {
-          isChecked = item.checked;
-          break;
-        }
-      }
+      isChecked = extraById[extraId]?.checked ?? false;
     } else {
       isChecked = checked.contains(key);
     }

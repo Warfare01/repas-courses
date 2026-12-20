@@ -4,6 +4,9 @@ import '../main.dart';
 import '../models.dart';
 import '../shopping.dart';
 import '../store.dart';
+import '../theme.dart';
+
+enum _WeekAction { fill, copyPrevious }
 
 class WeekScreen extends StatelessWidget {
   const WeekScreen({super.key, required this.store});
@@ -16,12 +19,65 @@ class WeekScreen extends StatelessWidget {
       title: 'Vider la semaine ?',
       message: 'Les 7 jours seront vidés. Cette action ne peut pas être annulée.',
       confirmLabel: 'Vider',
+      destructive: true,
     );
     if (ok) {
       store.clearWeek(store.weekStart);
       if (context.mounted) {
         showMessage(context, 'Semaine vidée.');
       }
+    }
+  }
+
+  Future<void> _fillEmpty(BuildContext context) async {
+    final int filled = store.fillEmptyMeals(store.weekStart);
+    if (!context.mounted) {
+      return;
+    }
+    if (filled == 0) {
+      showMessage(context, 'Aucun repas vide à remplir.');
+    } else if (filled == 1) {
+      showMessage(context, '1 repas ajouté au hasard.');
+    } else {
+      showMessage(context, '$filled repas ajoutés au hasard.');
+    }
+  }
+
+  Future<void> _copyPrevious(BuildContext context) async {
+    final DateTime previous = store.weekStart.subtract(const Duration(days: 7));
+    if (weekSummary(store.data, previous).planned == 0) {
+      showMessage(context, 'La semaine précédente ne contient aucun repas.');
+      return;
+    }
+    if (weekSummary(store.data, store.weekStart).planned > 0) {
+      final bool ok = await confirm(
+        context,
+        title: 'Copier la semaine précédente ?',
+        message: 'Les repas déjà prévus cette semaine seront remplacés par '
+            'ceux de la semaine précédente.',
+        confirmLabel: 'Copier',
+      );
+      if (!ok || !context.mounted) {
+        return;
+      }
+    }
+    final int count = store.copyWeekFromPrevious(store.weekStart);
+    if (context.mounted) {
+      showMessage(
+        context,
+        count == 1
+            ? '1 repas copié de la semaine précédente.'
+            : '$count repas copiés de la semaine précédente.',
+      );
+    }
+  }
+
+  void _onAction(BuildContext context, _WeekAction action) {
+    switch (action) {
+      case _WeekAction.fill:
+        _fillEmpty(context);
+      case _WeekAction.copyPrevious:
+        _copyPrevious(context);
     }
   }
 
@@ -39,7 +95,7 @@ class WeekScreen extends StatelessWidget {
                 : constraints.maxWidth >= 640
                     ? 2
                     : 1;
-        const double spacing = 12;
+        const double spacing = 14;
         final double itemWidth =
             (constraints.maxWidth - 32 - spacing * (columns - 1)) / columns;
 
@@ -52,6 +108,7 @@ class WeekScreen extends StatelessWidget {
                 store: store,
                 summary: summary,
                 onClear: () => _clearWeek(context),
+                onAction: (_WeekAction action) => _onAction(context, action),
               ),
               const SizedBox(height: 16),
               Wrap(
@@ -83,11 +140,13 @@ class _WeekHeader extends StatelessWidget {
     required this.store,
     required this.summary,
     required this.onClear,
+    required this.onAction,
   });
 
   final AppStore store;
   final WeekSummary summary;
   final VoidCallback onClear;
+  final ValueChanged<_WeekAction> onAction;
 
   @override
   Widget build(BuildContext context) {
@@ -103,8 +162,27 @@ class _WeekHeader extends StatelessWidget {
           children: <Widget>[
             Row(
               children: <Widget>[
-                Icon(Icons.calendar_month, color: scheme.primary, size: 26),
-                const SizedBox(width: 10),
+                Container(
+                  width: 50,
+                  height: 50,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: <Color>[
+                        scheme.primary,
+                        Color.lerp(scheme.primary, scheme.tertiary, 0.5)!,
+                      ],
+                    ),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Icon(
+                    Icons.calendar_month,
+                    color: scheme.onPrimary,
+                    size: 26,
+                  ),
+                ),
+                const SizedBox(width: 14),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -114,9 +192,10 @@ class _WeekHeader extends StatelessWidget {
                         style: const TextStyle(
                           fontSize: 19,
                           fontWeight: FontWeight.w700,
+                          letterSpacing: -0.2,
                         ),
                       ),
-                      const SizedBox(height: 2),
+                      const SizedBox(height: 3),
                       Text(
                         isCurrent
                             ? 'Cette semaine · ${store.data.settings.servings} portions'
@@ -131,7 +210,7 @@ class _WeekHeader extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -147,6 +226,15 @@ class _WeekHeader extends StatelessWidget {
                   color: scheme.onSurfaceVariant,
                 ),
               ],
+            ),
+            const SizedBox(height: 12),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: LinearProgressIndicator(
+                value: summary.planned / 21,
+                minHeight: 6,
+                backgroundColor: scheme.surfaceContainerHighest,
+              ),
             ),
             const SizedBox(height: 14),
             Wrap(
@@ -168,6 +256,58 @@ class _WeekHeader extends StatelessWidget {
                   onPressed: store.goToThisWeek,
                   icon: const Icon(Icons.today, size: 18),
                   label: const Text('Cette semaine'),
+                ),
+                PopupMenuButton<_WeekAction>(
+                  tooltip: 'Remplir ou copier',
+                  onSelected: onAction,
+                  itemBuilder: (BuildContext context) =>
+                      const <PopupMenuEntry<_WeekAction>>[
+                    PopupMenuItem<_WeekAction>(
+                      value: _WeekAction.fill,
+                      child: ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.auto_awesome, size: 20),
+                        title: Text('Remplir les repas vides'),
+                        subtitle: Text('Des plats variés au hasard'),
+                      ),
+                    ),
+                    PopupMenuItem<_WeekAction>(
+                      value: _WeekAction.copyPrevious,
+                      child: ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.content_copy, size: 20),
+                        title: Text('Copier la semaine précédente'),
+                        subtitle: Text('Mêmes repas que la semaine d\'avant'),
+                      ),
+                    ),
+                  ],
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    decoration: BoxDecoration(
+                      color: scheme.secondaryContainer,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(
+                          Icons.auto_awesome,
+                          size: 18,
+                          color: scheme.onSecondaryContainer,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Remplir / copier',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: scheme.onSecondaryContainer,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
                 TextButton.icon(
                   onPressed: onClear,
@@ -239,6 +379,12 @@ class _DayCard extends StatelessWidget {
     final Map<int, String> slots = store.slotsOf(store.weekStart);
 
     return Card(
+      shape: isToday
+          ? RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(22),
+              side: BorderSide(color: scheme.primary, width: 1.6),
+            )
+          : null,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
         child: Column(
@@ -256,6 +402,24 @@ class _DayCard extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (isToday)
+                  Container(
+                    margin: const EdgeInsets.only(right: 8),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      'Aujourd\'hui',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: scheme.onPrimaryContainer,
+                      ),
+                    ),
+                  ),
                 Text(
                   '${date.day} ${frenchMonths[date.month - 1]}',
                   style: TextStyle(
@@ -304,32 +468,47 @@ class _MealTile extends StatelessWidget {
     return Material(
       color: filled
           ? scheme.surfaceContainerHighest.withValues(alpha: 0.55)
-          : Colors.transparent,
+          : scheme.surfaceContainerLow,
       borderRadius: BorderRadius.circular(14),
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
         onTap: () => _openPicker(context),
         child: Container(
-          constraints: const BoxConstraints(minHeight: 56),
+          constraints: const BoxConstraints(minHeight: 58),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
               color: filled
                   ? Colors.transparent
-                  : scheme.outlineVariant.withValues(alpha: 0.7),
-              style: filled ? BorderStyle.none : BorderStyle.solid,
+                  : scheme.outlineVariant.withValues(alpha: 0.8),
             ),
           ),
           child: Row(
             children: <Widget>[
+              Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: filled
+                      ? scheme.primaryContainer
+                      : scheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: Icon(
+                  mealIcon(meal),
+                  size: 17,
+                  color: filled ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(width: 9),
               SizedBox(
-                width: 44,
+                width: 40,
                 child: Text(
                   meal.label,
                   style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
                     color: scheme.onSurfaceVariant,
                   ),
                 ),
@@ -347,6 +526,7 @@ class _MealTile extends StatelessWidget {
                   ),
                 ),
               ),
+              const SizedBox(width: 4),
               Icon(
                 filled ? Icons.edit_outlined : Icons.add,
                 size: 18,
@@ -363,7 +543,6 @@ class _MealTile extends StatelessWidget {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      showDragHandle: true,
       builder: (BuildContext context) => _DishPickerSheet(
         store: store,
         slot: slot,
@@ -392,25 +571,40 @@ class _DishPickerSheet extends StatefulWidget {
 }
 
 class _DishPickerSheetState extends State<_DishPickerSheet> {
+  final TextEditingController _search = TextEditingController();
   String _query = '';
+  DishCategory? _category;
+  bool _favoritesOnly = false;
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
+    final String query = _query.trim().toLowerCase();
     final List<Dish> dishes = widget.store.data.dishes
         .where((Dish d) =>
-            _query.isEmpty ||
-            d.name.toLowerCase().contains(_query.toLowerCase()))
+            (_category == null || d.category == _category) &&
+            (!_favoritesOnly || d.favorite) &&
+            (query.isEmpty || d.name.toLowerCase().contains(query)))
         .toList()
-      ..sort((Dish a, Dish b) => a.name.toLowerCase().compareTo(
-            b.name.toLowerCase(),
-          ));
+      ..sort((Dish a, Dish b) {
+        if (a.favorite != b.favorite) {
+          return a.favorite ? -1 : 1;
+        }
+        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      });
 
     return Padding(
       padding: EdgeInsets.only(
         bottom: MediaQuery.viewInsetsOf(context).bottom,
       ),
       child: SizedBox(
-        height: MediaQuery.sizeOf(context).height * 0.78,
+        height: MediaQuery.sizeOf(context).height * 0.82,
         child: Column(
           children: <Widget>[
             Padding(
@@ -442,28 +636,89 @@ class _DishPickerSheetState extends State<_DishPickerSheet> {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: TextField(
+                controller: _search,
                 autofocus: false,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   hintText: 'Rechercher un plat',
-                  prefixIcon: Icon(Icons.search),
+                  prefixIcon: const Icon(Icons.search),
+                  suffixIcon: _query.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: 'Effacer',
+                          icon: const Icon(Icons.clear),
+                          onPressed: () {
+                            _search.clear();
+                            setState(() => _query = '');
+                          },
+                        ),
                 ),
                 onChanged: (String value) => setState(() => _query = value),
               ),
             ),
             const SizedBox(height: 8),
+            SizedBox(
+              height: 40,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                children: <Widget>[
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: ChoiceChip(
+                      label: const Text('Tous'),
+                      selected: _category == null && !_favoritesOnly,
+                      onSelected: (_) => setState(() {
+                        _category = null;
+                        _favoritesOnly = false;
+                      }),
+                    ),
+                  ),
+                  for (DishCategory category in DishCategory.values)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ChoiceChip(
+                        label: Text(category.shortLabel),
+                        selected: _category == category,
+                        onSelected: (_) => setState(() {
+                          _category = _category == category ? null : category;
+                        }),
+                      ),
+                    ),
+                  FilterChip(
+                    avatar: Icon(
+                      _favoritesOnly ? Icons.star : Icons.star_border,
+                      size: 16,
+                      color: _favoritesOnly ? scheme.onPrimaryContainer : null,
+                    ),
+                    label: const Text('Favoris'),
+                    selected: _favoritesOnly,
+                    onSelected: (bool value) =>
+                        setState(() => _favoritesOnly = value),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 4),
             Expanded(
               child: dishes.isEmpty
                   ? const Center(child: Text('Aucun plat trouvé.'))
                   : ListView.separated(
-                      padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
+                      padding: const EdgeInsets.fromLTRB(8, 4, 8, 16),
                       itemCount: dishes.length,
                       separatorBuilder: (_, _) =>
-                          const Divider(height: 1, indent: 12, endIndent: 12),
+                          Divider(height: 1, indent: 12, endIndent: 12),
                       itemBuilder: (BuildContext context, int index) {
                         final Dish dish = dishes[index];
+                        final AisleStyle style = categoryStyle(dish.category);
                         return ListTile(
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
+                          leading: Container(
+                            width: 38,
+                            height: 38,
+                            decoration: BoxDecoration(
+                              color: style.color.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(11),
+                            ),
+                            child: Icon(style.icon, size: 19, color: style.color),
                           ),
                           title: Text(
                             dish.name,
@@ -476,9 +731,30 @@ class _DishPickerSheetState extends State<_DishPickerSheet> {
                             '${dish.category.label} · ${dish.servings} portions'
                             ' · ${dish.ingredients.length} ingrédients',
                           ),
-                          trailing: dish.id == widget.selected?.id
-                              ? const Icon(Icons.check)
-                              : null,
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              IconButton(
+                                tooltip: dish.favorite
+                                    ? 'Retirer des favoris'
+                                    : 'Ajouter aux favoris',
+                                icon: Icon(
+                                  dish.favorite
+                                      ? Icons.star
+                                      : Icons.star_border,
+                                  color: dish.favorite
+                                      ? const Color(0xFFE0A100)
+                                      : scheme.onSurfaceVariant,
+                                ),
+                                onPressed: () {
+                                  widget.store.toggleFavorite(dish.id);
+                                  setState(() {});
+                                },
+                              ),
+                              if (dish.id == widget.selected?.id)
+                                Icon(Icons.check, color: scheme.primary),
+                            ],
+                          ),
                           onTap: () {
                             widget.store.setMeal(
                               widget.store.weekStart,

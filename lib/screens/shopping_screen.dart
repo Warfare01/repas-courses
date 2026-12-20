@@ -30,7 +30,7 @@ class ShoppingScreen extends StatelessWidget {
     }
   }
 
-  Future<void> _clearBought(BuildContext context) async {
+  void _clearBought(BuildContext context) {
     store.clearBought(store.weekStart);
     showMessage(context, 'Articles achetés retirés de la liste.');
   }
@@ -42,6 +42,7 @@ class ShoppingScreen extends StatelessWidget {
       message: 'Tous les articles de la semaine seront retirés, même ceux qui '
           'ne sont pas encore achetés.',
       confirmLabel: 'Tout vider',
+      destructive: true,
     );
     if (ok) {
       store.clearShopping(store.weekStart);
@@ -93,7 +94,7 @@ class ShoppingScreen extends StatelessWidget {
         bought: bought,
         onAdd: () => _addExtra(context),
         onShare: () => _share(context),
-        onClearBought: total == 0 ? null : () => _clearBought(context),
+        onClearBought: bought == 0 ? null : () => _clearBought(context),
         onClearAll: total == 0 ? null : () => _clearAll(context),
       ),
       itemCount: groups.length,
@@ -102,19 +103,26 @@ class ShoppingScreen extends StatelessWidget {
       itemBuilder: (BuildContext context, int index) {
         final ShoppingGroup group = groups[index];
         final AisleStyle style = aisleStyle(group.aisle);
+        final ColorScheme scheme = Theme.of(context).colorScheme;
+        final bool complete = group.boughtCount == group.lines.length;
+
         return Padding(
           key: ValueKey<Aisle>(group.aisle),
           padding: const EdgeInsets.only(bottom: 12),
           child: Card(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 10, 8, 8),
+              padding: const EdgeInsets.fromLTRB(14, 10, 6, 8),
               child: Column(
                 children: <Widget>[
                   Row(
                     children: <Widget>[
-                      CircleAvatar(
-                        radius: 16,
-                        backgroundColor: style.color.withValues(alpha: 0.18),
+                      Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: style.color.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(11),
+                        ),
                         child: Icon(style.icon, size: 18, color: style.color),
                       ),
                       const SizedBox(width: 10),
@@ -128,26 +136,59 @@ class ShoppingScreen extends StatelessWidget {
                           ),
                         ),
                       ),
-                      Text(
-                        '${group.boughtCount}/${group.lines.length}',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: complete
+                              ? scheme.primaryContainer
+                              : scheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            if (complete) ...<Widget>[
+                              Icon(
+                                Icons.check,
+                                size: 13,
+                                color: scheme.onPrimaryContainer,
+                              ),
+                              const SizedBox(width: 3),
+                            ],
+                            Text(
+                              '${group.boughtCount}/${group.lines.length}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: complete
+                                    ? scheme.onPrimaryContainer
+                                    : scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                       ReorderableDragStartListener(
                         index: index,
-                        child: const Padding(
-                          padding: EdgeInsets.all(8),
-                          child: Icon(Icons.drag_handle),
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Icon(
+                            Icons.drag_handle,
+                            color: scheme.onSurfaceVariant,
+                          ),
                         ),
                       ),
                     ],
                   ),
+                  const SizedBox(height: 2),
                   for (ShoppingLine line in group.lines)
                     _ShoppingRow(
                       line: line,
                       onToggle: () => store.toggleLine(store.weekStart, line),
+                      onRemove: () => store.removeLine(store.weekStart, line),
                     ),
                 ],
               ),
@@ -181,6 +222,9 @@ class _Header extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ColorScheme scheme = Theme.of(context).colorScheme;
+    final double progress = total == 0 ? 0 : bought / total;
+    final int percent = (progress * 100).round();
+
     return Card(
       margin: const EdgeInsets.only(bottom: 16),
       child: Padding(
@@ -190,8 +234,27 @@ class _Header extends StatelessWidget {
           children: <Widget>[
             Row(
               children: <Widget>[
-                Icon(Icons.shopping_cart, color: scheme.primary),
-                const SizedBox(width: 10),
+                Container(
+                  width: 46,
+                  height: 46,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: <Color>[
+                        scheme.primary,
+                        Color.lerp(scheme.primary, scheme.tertiary, 0.5)!,
+                      ],
+                    ),
+                    borderRadius: BorderRadius.circular(15),
+                  ),
+                  child: Icon(
+                    Icons.shopping_cart,
+                    color: scheme.onPrimary,
+                    size: 23,
+                  ),
+                ),
+                const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -203,26 +266,44 @@ class _Header extends StatelessWidget {
                         style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w700,
+                          letterSpacing: -0.2,
                         ),
                       ),
                       const SizedBox(height: 2),
                       Text(
                         'Semaine ${formatWeekRange(store.weekStart)}',
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 12.5,
                           color: scheme.onSurfaceVariant,
                         ),
                       ),
                     ],
                   ),
                 ),
+                if (total > 0)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      '$percent %',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: scheme.onPrimaryContainer,
+                      ),
+                    ),
+                  ),
               ],
             ),
             const SizedBox(height: 12),
             ClipRRect(
               borderRadius: BorderRadius.circular(8),
               child: LinearProgressIndicator(
-                value: total == 0 ? 0 : bought / total,
+                value: progress,
                 minHeight: 8,
                 backgroundColor: scheme.surfaceContainerHighest,
               ),
@@ -273,10 +354,15 @@ class _Header extends StatelessWidget {
 }
 
 class _ShoppingRow extends StatelessWidget {
-  const _ShoppingRow({required this.line, required this.onToggle});
+  const _ShoppingRow({
+    required this.line,
+    required this.onToggle,
+    required this.onRemove,
+  });
 
   final ShoppingLine line;
   final VoidCallback onToggle;
+  final VoidCallback onRemove;
 
   @override
   Widget build(BuildContext context) {
@@ -284,37 +370,57 @@ class _ShoppingRow extends StatelessWidget {
     return InkWell(
       borderRadius: BorderRadius.circular(10),
       onTap: onToggle,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 2),
-        child: Row(
-          children: <Widget>[
-            Checkbox(
-              value: line.checked,
-              onChanged: (_) => onToggle(),
-            ),
-            Expanded(
-              child: Text(
-                line.name,
-                style: TextStyle(
-                  fontSize: 15,
-                  decoration: line.checked ? TextDecoration.lineThrough : null,
-                  color: line.checked ? scheme.onSurfaceVariant : scheme.onSurface,
-                ),
+      child: Row(
+        children: <Widget>[
+          Checkbox(
+            value: line.checked,
+            visualDensity: VisualDensity.compact,
+            onChanged: (_) => onToggle(),
+          ),
+          const SizedBox(width: 2),
+          Expanded(
+            child: Text(
+              line.name,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w500,
+                decoration: line.checked ? TextDecoration.lineThrough : null,
+                color: line.checked
+                    ? scheme.onSurfaceVariant
+                    : scheme.onSurface,
               ),
             ),
-            const SizedBox(width: 8),
-            Text(
+          ),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: line.checked
+                  ? scheme.surfaceContainerHighest.withValues(alpha: 0.5)
+                  : scheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
               line.quantityLabel,
               style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
                 decoration: line.checked ? TextDecoration.lineThrough : null,
                 color: scheme.onSurfaceVariant,
               ),
             ),
-            const SizedBox(width: 6),
-          ],
-        ),
+          ),
+          IconButton(
+            tooltip: 'Retirer',
+            visualDensity: VisualDensity.compact,
+            iconSize: 18,
+            color: scheme.onSurfaceVariant,
+            icon: const Icon(Icons.close),
+            onPressed: onRemove,
+          ),
+        ],
       ),
     );
   }
@@ -342,18 +448,17 @@ class _ExtraDialogState extends State<_ExtraDialog> {
   }
 
   void _submit() {
-    final String name = _name.text.trim();
+    final String name = cleanText(_name.text, maxIngredientNameLength);
     if (name.isEmpty) {
       setState(() => _error = 'Écris le nom de l\'article.');
       return;
     }
-    final double quantity =
-        double.tryParse(_quantity.text.replaceAll(',', '.')) ?? 1;
+    final double quantity = cleanQuantity(_quantity.text, fallback: 1);
     Navigator.of(context).pop(
       ExtraItem(
         id: newId(),
         name: name,
-        quantity: quantity <= 0 ? 1 : quantity,
+        quantity: quantity,
         unit: _unit,
         aisle: _aisle,
       ),
@@ -373,11 +478,16 @@ class _ExtraDialogState extends State<_ExtraDialog> {
               controller: _name,
               autofocus: true,
               textCapitalization: TextCapitalization.sentences,
+              inputFormatters: <TextInputFormatter>[
+                LengthLimitingTextInputFormatter(maxIngredientNameLength),
+              ],
               decoration: InputDecoration(
                 labelText: 'Article',
                 hintText: 'Exemple : Papier toilette',
+                prefixIcon: const Icon(Icons.add_shopping_cart),
                 errorText: _error,
               ),
+              onSubmitted: (_) => _submit(),
             ),
             const SizedBox(height: 12),
             Row(
@@ -388,6 +498,10 @@ class _ExtraDialogState extends State<_ExtraDialog> {
                     controller: _quantity,
                     keyboardType:
                         const TextInputType.numberWithOptions(decimal: true),
+                    inputFormatters: <TextInputFormatter>[
+                      FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]')),
+                      LengthLimitingTextInputFormatter(9),
+                    ],
                     decoration: const InputDecoration(labelText: 'Quantité'),
                   ),
                 ),
@@ -395,6 +509,7 @@ class _ExtraDialogState extends State<_ExtraDialog> {
                 Expanded(
                   child: DropdownButtonFormField<Unit>(
                     initialValue: _unit,
+                    isExpanded: true,
                     decoration: const InputDecoration(labelText: 'Unité'),
                     items: Unit.values
                         .map((Unit u) => DropdownMenuItem<Unit>(
@@ -414,6 +529,7 @@ class _ExtraDialogState extends State<_ExtraDialog> {
             const SizedBox(height: 12),
             DropdownButtonFormField<Aisle>(
               initialValue: _aisle,
+              isExpanded: true,
               decoration: const InputDecoration(labelText: 'Rayon'),
               items: Aisle.values
                   .map((Aisle a) => DropdownMenuItem<Aisle>(

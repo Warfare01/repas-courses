@@ -46,7 +46,8 @@ void main() {
     final AppStore guest = storeWith('Tarte');
     final SyncService service = await SyncService.start(store: host);
     addTearDown(service.stop);
-    final String wrongCode = service.code == '000000' ? '111111' : '000000';
+    final String wrongCode =
+        service.code == '00000000' ? '11111111' : '00000000';
 
     final SyncSendResult result = await SyncService.send(
       data: guest.exportData(),
@@ -83,6 +84,60 @@ void main() {
 
     expect(response.statusCode, isNot(HttpStatus.ok));
     expect(body, isNot(contains('data')));
+    expect(host.data.dishes.length, 1);
+  });
+
+  test('les requêtes d\'un navigateur ou mal formées sont refusées', () async {
+    final AppStore host = storeWith('Soupe');
+    final SyncService service = await SyncService.start(store: host);
+    addTearDown(service.stop);
+
+    final HttpClient client = HttpClient();
+    addTearDown(() => client.close(force: true));
+
+    // Une page web (en-tête Origin) ne peut pas parler à la réception.
+    final HttpClientRequest originRequest =
+        await client.getUrl(Uri.parse('http://127.0.0.1:${service.port}/info'));
+    originRequest.headers.set('origin', 'http://exemple.test');
+    final HttpClientResponse originResponse = await originRequest.close();
+    await originResponse.drain<void>();
+    expect(originResponse.statusCode, HttpStatus.forbidden);
+
+    // Un contenu qui n'est pas du JSON est refusé.
+    final HttpClientRequest typeRequest = await client.postUrl(
+      Uri.parse('http://127.0.0.1:${service.port}/sync'),
+    );
+    typeRequest.headers.contentType = ContentType.text;
+    typeRequest.write('bonjour');
+    final HttpClientResponse typeResponse = await typeRequest.close();
+    await typeResponse.drain<void>();
+    expect(typeResponse.statusCode, HttpStatus.unsupportedMediaType);
+    expect(host.data.dishes.length, 1);
+  });
+
+  test('après cinq codes faux, la réception se bloque', () async {
+    final AppStore host = storeWith('Soupe');
+    final AppStore guest = storeWith('Tarte');
+    final SyncService service = await SyncService.start(store: host);
+    addTearDown(service.stop);
+    final String wrongCode =
+        service.code == '00000000' ? '11111111' : '00000000';
+
+    for (int attempt = 0; attempt < 5; attempt++) {
+      final SyncSendResult result = await SyncService.send(
+        data: guest.exportData(),
+        address: '127.0.0.1:${service.port}',
+        code: wrongCode,
+      );
+      expect(result.isOk, isFalse);
+    }
+    final SyncSendResult blocked = await SyncService.send(
+      data: guest.exportData(),
+      address: '127.0.0.1:${service.port}',
+      code: service.code,
+    );
+    expect(blocked.isOk, isFalse);
+    expect(blocked.message, contains('Trop d\'essais'));
     expect(host.data.dishes.length, 1);
   });
 }

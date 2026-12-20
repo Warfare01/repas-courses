@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 
@@ -15,13 +17,18 @@ import 'sync_result.dart';
 /// ses données. Aucun serveur extérieur, aucune donnée sur internet.
 ///
 /// Les deux messages sont chiffrés (AES-256-GCM) avec une clé fabriquée à
-/// partir du code à 6 chiffres et d'un sel aléatoire : le code ne circule
+/// partir du code à 8 chiffres et d'un sel aléatoire : le code ne circule
 /// jamais et un appareil du Wi-Fi ne peut pas lire les plats.
 class SyncService {
-  SyncService._(this._server, this._cipher, this.code, this.addresses);
+  SyncService._(this._server, this._cipher, this._key, this.code, this.addresses);
 
   static const int _preferredPort = 8737;
-  static const int _maxBodyBytes = 12 * 1024 * 1024;
+  static const int _maxBodyBytes = 8 * 1024 * 1024;
+  static const int _maxInfoBytes = 4096;
+  static const int _maxReplyBytes = 16 * 1024 * 1024;
+  static const int _maxFailures = 5;
+  static const Duration _lockoutDuration = Duration(seconds: 30);
+  static const int _maxSeenNonces = 512;
 
   /// Réception en cours sur cet appareil, s'il y en a une.
   static SyncService? current;
@@ -29,8 +36,15 @@ class SyncService {
   final HttpServer _server;
   final _SyncCipher _cipher;
 
+  /// Clé de la session, calculée une seule fois à l'ouverture.
+  final SecretKey _key;
+
   /// Codes déjà utilisés, pour refuser un message renvoyé en boucle.
-  final Set<String> _seenNonces = <String>{};
+  final LinkedHashSet<String> _seenNonces = LinkedHashSet<String>();
+
+  /// Protection contre les essais de codes au hasard.
+  int _failures = 0;
+  DateTime? _lockedUntil;
 
   /// Code à taper sur l'autre appareil.
   final String code;
@@ -45,9 +59,8 @@ class SyncService {
 
   /// Adresse complète à saisir sur l'autre appareil, par exemple
   /// `http://192.168.1.12:8737`.
-  List<String> get urls => addresses
-      .map((String ip) => 'http://$ip:$port')
-      .toList(growable: false);
+  List<String> get urls =>
+      addresses.map((String ip) => 'http://$ip:$port').toList(growable: false);
 
   /// Ouvre la réception sur cet appareil.
   static Future<SyncService> start({
@@ -65,9 +78,12 @@ class SyncService {
     } on SocketException {
       server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
     }
+    final _SyncCipher cipher = _SyncCipher(_randomBytes(16));
+    final SecretKey key = await cipher.keyFor(code);
     final SyncService service = SyncService._(
       server,
-      _SyncCipher(_randomBytes(16)),
+      cipher,
+      key,
       code,
       await _localAddresses(),
     );
@@ -84,6 +100,27 @@ class SyncService {
     await _server.close(force: true);
   }
 
+  bool _isLocked() {
+    final DateTime? until = _lockedUntil;
+    if (until == null) {
+      return false;
+    }
+    if (DateTime.now().isAfter(until)) {
+      _lockedUntil = null;
+      _failures = 0;
+      return false;
+    }
+    return true;
+  }
+
+  void _recordFailure() {
+    _failures++;
+    if (_failures >= _maxFailures) {
+      _lockedUntil = DateTime.now().add(_lockoutDuration);
+      _failures = 0;
+    }
+  }
+
   void _listen(AppStore store, void Function(ImportOutcome outcome)? onSynced) {
     _server.listen((HttpRequest request) async {
       final HttpResponse response = request.response;
@@ -96,11 +133,19 @@ class SyncService {
       }
 
       try {
+        // Une page web ouverte dans un navigateur ne doit pas pouvoir parler
+        // à la réception : seules les applications installées le peuvent.
+        if (request.headers.value('origin') != null) {
+          await refuse(HttpStatus.forbidden, 'origin');
+          return;
+        }
+
         final String path = request.uri.path;
 
         // Sel de la séance : l'autre appareil en a besoin pour fabriquer la clé.
         if (request.method == 'GET' && path == '/info') {
           response.headers.contentType = ContentType.json;
+          response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
           response.write(
             jsonEncode(<String, dynamic>{
               'app': 'repas-courses',
@@ -118,38 +163,61 @@ class SyncService {
           return;
         }
 
-        final int length = request.contentLength;
-        if (length > _maxBodyBytes) {
-          response.statusCode = HttpStatus.requestEntityTooLarge;
-          await response.close();
+        if (_isLocked()) {
+          await refuse(HttpStatus.tooManyRequests, 'locked');
           return;
         }
 
-        final String body = await utf8.decoder.bind(request).join();
+        final String mimeType =
+            request.headers.contentType?.mimeType.toLowerCase() ?? '';
+        if (mimeType != ContentType.json.mimeType) {
+          await refuse(HttpStatus.unsupportedMediaType, 'type');
+          return;
+        }
+
+        final int length = request.contentLength;
+        if (length > _maxBodyBytes) {
+          await refuse(HttpStatus.requestEntityTooLarge, 'size');
+          return;
+        }
+
+        final List<int>? rawBody = await _readBytes(request, _maxBodyBytes);
+        if (rawBody == null) {
+          await refuse(HttpStatus.requestEntityTooLarge, 'size');
+          return;
+        }
+
         dynamic decoded;
         try {
-          decoded = jsonDecode(body);
+          decoded = jsonDecode(utf8.decode(rawBody));
         } on FormatException {
           await refuse(HttpStatus.badRequest, 'format');
           return;
         }
 
-        final SecretKey key = await _cipher.keyFor(code);
         final Map<String, dynamic>? message = await _SyncCipher.open(
           decoded,
-          key,
+          _key,
         );
         if (message == null) {
           // Le message ne s'ouvre pas : code faux, ou message modifié en route.
+          _recordFailure();
           await refuse(HttpStatus.forbidden, 'code');
           return;
         }
 
         final dynamic nonce = message['nonce'];
-        if (nonce is! String || nonce.isEmpty || !_seenNonces.add(nonce)) {
+        if (nonce is! String ||
+            nonce.isEmpty ||
+            nonce.length > 120 ||
+            !_seenNonces.add(nonce)) {
           await refuse(HttpStatus.forbidden, 'replay');
           return;
         }
+        if (_seenNonces.length > _maxSeenNonces) {
+          _seenNonces.remove(_seenNonces.first);
+        }
+        _failures = 0;
 
         final dynamic payload = message['data'];
         if (payload is! Map<String, dynamic>) {
@@ -166,9 +234,10 @@ class SyncService {
             'dishes': outcome.dishCount,
             'meals': outcome.mealCount,
           },
-          key,
+          _key,
         );
         response.headers.contentType = ContentType.json;
+        response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
         response.write(jsonEncode(reply));
         await response.close();
         onSynced?.call(outcome);
@@ -198,7 +267,8 @@ class SyncService {
     const String unreadable = 'Réponse illisible de l\'autre appareil.';
     final String trimmedCode = code.trim();
     final HttpClient client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 6);
+      ..connectionTimeout = const Duration(seconds: 6)
+      ..idleTimeout = const Duration(seconds: 5);
     try {
       // 1. Sel de la séance sur l'autre appareil.
       final HttpClientRequest infoRequest = await client
@@ -220,9 +290,11 @@ class SyncService {
           '${infoResponse.statusCode}.',
         );
       }
-      final dynamic info = _tryJson(
-        await infoResponse.transform(utf8.decoder).join(),
+      final String? infoText = await _readResponseText(
+        infoResponse,
+        _maxInfoBytes,
       );
+      final dynamic info = infoText == null ? null : _tryJson(infoText);
       if (info is! Map<String, dynamic> || info['salt'] is! String) {
         return SyncSendResult.error(unreadable);
       }
@@ -245,13 +317,27 @@ class SyncService {
           .postUrl(uri)
           .timeout(const Duration(seconds: 10));
       request.headers.contentType = ContentType.json;
+      request.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
       request.write(jsonEncode(body));
       final HttpClientResponse response =
           await request.close().timeout(const Duration(seconds: 30));
-      final String text = await response.transform(utf8.decoder).join();
+      final String text =
+          await _readResponseText(response, _maxReplyBytes) ?? '';
       if (response.statusCode == HttpStatus.forbidden) {
+        final dynamic error = _tryJson(text);
+        if (error is Map<String, dynamic> && error['error'] == 'replay') {
+          return SyncSendResult.error(
+            'Ce message a déjà été reçu par l\'autre appareil.',
+          );
+        }
         return SyncSendResult.error(
           'Code faux. Vérifie le code affiché sur l\'autre appareil.',
+        );
+      }
+      if (response.statusCode == HttpStatus.tooManyRequests) {
+        return SyncSendResult.error(
+          'Trop d\'essais sur l\'autre appareil. Attends 30 secondes, '
+          'puis réessaie.',
         );
       }
       if (response.statusCode != HttpStatus.ok) {
@@ -299,20 +385,20 @@ class SyncService {
 
   static Uri? _buildUri(String raw) {
     String text = raw.trim();
-    if (text.isEmpty) {
+    if (text.isEmpty || text.length > 220) {
       return null;
     }
     if (!text.contains('://')) {
       text = 'http://$text';
     }
     final Uri? uri = Uri.tryParse(text);
-    if (uri == null || uri.host.isEmpty) {
+    if (uri == null ||
+        uri.scheme != 'http' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
       return null;
     }
-    if (uri.path.isEmpty || uri.path == '/') {
-      return uri.replace(path: '/sync');
-    }
-    return uri;
+    return uri.replace(path: '/sync', query: null, fragment: null);
   }
 
   static Future<List<String>> _localAddresses() async {
@@ -339,16 +425,44 @@ class SyncService {
   static String _newCode() {
     final Random random = Random.secure();
     final StringBuffer buffer = StringBuffer();
-    for (int index = 0; index < 6; index++) {
+    for (int index = 0; index < 8; index++) {
       buffer.write(random.nextInt(10));
     }
     return buffer.toString();
   }
 }
 
+/// Lit un flux d'octets sans jamais dépasser [maxBytes].
+Future<List<int>?> _readBytes(Stream<List<int>> stream, int maxBytes) async {
+  final BytesBuilder builder = BytesBuilder(copy: false);
+  try {
+    await for (final List<int> chunk in stream) {
+      if (builder.length + chunk.length > maxBytes) {
+        return null;
+      }
+      builder.add(chunk);
+    }
+  } catch (_) {
+    return null;
+  }
+  return builder.takeBytes();
+}
+
+/// Lit une réponse texte avec une limite de taille.
+Future<String?> _readResponseText(
+  HttpClientResponse response,
+  int maxBytes,
+) async {
+  final List<int>? bytes = await _readBytes(response, maxBytes);
+  if (bytes == null) {
+    return null;
+  }
+  return utf8.decode(bytes, allowMalformed: true);
+}
+
 /// Chiffrement de l'échange entre deux appareils.
 ///
-/// Le code à 6 chiffres ne circule jamais. Il fabrique une clé avec
+/// Le code à 8 chiffres ne circule jamais. Il fabrique une clé avec
 /// PBKDF2-HMAC-SHA256 et un sel aléatoire, puis les messages passent en
 /// AES-256-GCM : sans le code, un appareil du Wi-Fi ne peut pas lire les plats,
 /// et un message modifié est refusé.
@@ -356,7 +470,7 @@ class _SyncCipher {
   _SyncCipher(this.salt);
 
   /// Nombre de tours de PBKDF2 : ralentit un essai de codes au hasard.
-  static const int _iterations = 100000;
+  static const int _iterations = 210000;
 
   static final AesGcm _aes = AesGcm.with256bits();
   static final Pbkdf2 _pbkdf2 = Pbkdf2(

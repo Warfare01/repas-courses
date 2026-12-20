@@ -1,5 +1,104 @@
 import 'dart:math';
 
+/// Limites de saisie : elles protègent l'affichage et l'import de données
+/// abîmées ou trop grosses.
+const int maxDishNameLength = 80;
+const int maxIngredientNameLength = 60;
+const int maxStepLength = 400;
+const int maxStepsPerDish = 30;
+const int maxIngredientsPerDish = 100;
+const int maxDishes = 2000;
+const int maxExtrasPerWeek = 300;
+const int maxListPerWeek = 2000;
+const double maxQuantity = 100000;
+
+final RegExp _controlChars = RegExp(r'[\u0000-\u001F\u007F]');
+final RegExp _spaces = RegExp(r'\s+');
+const Map<String, dynamic> _emptyMap = <String, dynamic>{};
+const List<dynamic> _emptyList = <dynamic>[];
+
+/// Nettoie un texte venant d'un formulaire ou d'un fichier : retire les
+/// caractères de contrôle, les espaces inutiles et coupe au-delà de [maxLength].
+String cleanText(Object? value, int maxLength) {
+  if (value is! String) {
+    return '';
+  }
+  final String cleaned =
+      value.replaceAll(_controlChars, ' ').replaceAll(_spaces, ' ').trim();
+  if (cleaned.length <= maxLength) {
+    return cleaned;
+  }
+  return cleaned.substring(0, maxLength).trim();
+}
+
+/// Lit une valeur JSON sans jamais lever d'erreur de type.
+Map<String, dynamic> asJsonMap(Object? value) {
+  if (value is Map<String, dynamic>) {
+    return value;
+  }
+  if (value is Map) {
+    final Map<String, dynamic> result = <String, dynamic>{};
+    value.forEach((Object? key, Object? entry) {
+      if (key is String) {
+        result[key] = entry;
+      }
+    });
+    return result;
+  }
+  return _emptyMap;
+}
+
+List<dynamic> asJsonList(Object? value) {
+  return value is List ? value : _emptyList;
+}
+
+int asInt(Object? value, int fallback) {
+  if (value is num) {
+    return value.isFinite ? value.toInt() : fallback;
+  }
+  if (value is String) {
+    return int.tryParse(value.trim()) ?? fallback;
+  }
+  return fallback;
+}
+
+bool asBool(Object? value, bool fallback) {
+  return value is bool ? value : fallback;
+}
+
+String asString(Object? value) {
+  return value is String ? value : '';
+}
+
+/// Nettoie une quantité : un nombre fini, positif et pas trop grand.
+double cleanQuantity(Object? value, {double fallback = 1}) {
+  final double? parsed;
+  if (value is num) {
+    parsed = value.toDouble();
+  } else if (value is String) {
+    parsed = double.tryParse(value.trim().replaceAll(',', '.'));
+  } else {
+    parsed = null;
+  }
+  if (parsed == null || !parsed.isFinite || parsed <= 0) {
+    return fallback;
+  }
+  return parsed > maxQuantity ? maxQuantity : parsed;
+}
+
+final RegExp _weekKeyPattern = RegExp(r'^\d{4}-\d{2}-\d{2}$');
+
+bool isValidWeekKey(Object? value) {
+  if (value is! String || !_weekKeyPattern.hasMatch(value)) {
+    return false;
+  }
+  final int year = int.parse(value.substring(0, 4));
+  final int month = int.parse(value.substring(5, 7));
+  final int day = int.parse(value.substring(8, 10));
+  final DateTime date = DateTime(year, month, day);
+  return date.year == year && date.month == month && date.day == day;
+}
+
 /// Rayons du magasin, dans l'ordre par défaut.
 enum Aisle {
   fruitsLegumes,
@@ -40,11 +139,13 @@ extension AisleInfo on Aisle {
     }
   }
 
-  static Aisle parse(String? value) {
-    return Aisle.values.firstWhere(
-      (Aisle a) => a.name == value,
-      orElse: () => Aisle.autre,
-    );
+  static Aisle parse(Object? value) {
+    for (Aisle aisle in Aisle.values) {
+      if (aisle.name == value) {
+        return aisle;
+      }
+    }
+    return Aisle.autre;
   }
 }
 
@@ -67,11 +168,17 @@ extension DishCategoryInfo on DishCategory {
     }
   }
 
-  static DishCategory parse(String? value) {
-    return DishCategory.values.firstWhere(
-      (DishCategory c) => c.name == value,
-      orElse: () => DishCategory.autre,
-    );
+  /// Forme courte pour les filtres.
+  String get shortLabel =>
+      this == DishCategory.petitDejeuner ? 'Petit-déj' : label;
+
+  static DishCategory parse(Object? value) {
+    for (DishCategory category in DishCategory.values) {
+      if (category.name == value) {
+        return category;
+      }
+    }
+    return DishCategory.autre;
   }
 }
 
@@ -142,11 +249,13 @@ extension UnitInfo on Unit {
     }
   }
 
-  static Unit parse(String? value) {
-    return Unit.values.firstWhere(
-      (Unit u) => u.name == value,
-      orElse: () => Unit.piece,
-    );
+  static Unit parse(Object? value) {
+    for (Unit unit in Unit.values) {
+      if (unit.name == value) {
+        return unit;
+      }
+    }
+    return Unit.piece;
   }
 }
 
@@ -175,7 +284,8 @@ String formatQuantity(double quantity, Unit unit) {
   if (unit.family == UnitFamily.masse && unit.toBase(quantity) >= 1000) {
     displayUnit = Unit.kg;
     value = unit.toBase(quantity) / 1000;
-  } else if (unit.family == UnitFamily.volume && unit.toBase(quantity) >= 1000) {
+  } else if (unit.family == UnitFamily.volume &&
+      unit.toBase(quantity) >= 1000) {
     displayUnit = Unit.l;
     value = unit.toBase(quantity) / 1000;
   } else if (unit == Unit.kg && quantity < 1) {
@@ -240,10 +350,10 @@ class Ingredient {
 
   factory Ingredient.fromJson(Map<String, dynamic> json) {
     return Ingredient(
-      name: (json['name'] as String?) ?? '',
-      quantity: (json['quantity'] as num?)?.toDouble() ?? 1,
-      unit: UnitInfo.parse(json['unit'] as String?),
-      aisle: AisleInfo.parse(json['aisle'] as String?),
+      name: cleanText(json['name'], maxIngredientNameLength),
+      quantity: cleanQuantity(json['quantity']),
+      unit: UnitInfo.parse(json['unit']),
+      aisle: AisleInfo.parse(json['aisle']),
     );
   }
 }
@@ -256,13 +366,19 @@ class Dish {
     required this.category,
     required this.ingredients,
     required this.servings,
-  });
+    List<String>? steps,
+    this.favorite = false,
+  }) : steps = steps ?? <String>[];
 
   String id;
   String name;
   DishCategory category;
   List<Ingredient> ingredients;
   int servings;
+
+  /// Étapes de préparation, une par ligne.
+  List<String> steps;
+  bool favorite;
 
   Dish copy() {
     return Dish(
@@ -271,6 +387,8 @@ class Dish {
       category: category,
       ingredients: ingredients.map((Ingredient i) => i.copy()).toList(),
       servings: servings,
+      steps: List<String>.of(steps),
+      favorite: favorite,
     );
   }
 
@@ -280,21 +398,47 @@ class Dish {
       'name': name,
       'category': category.name,
       'servings': servings,
+      'favorite': favorite,
       'ingredients':
           ingredients.map((Ingredient i) => i.toJson()).toList(growable: false),
+      'steps': steps,
     };
   }
 
   factory Dish.fromJson(Map<String, dynamic> json) {
+    final String name = cleanText(json['name'], maxDishNameLength);
+    final List<Ingredient> ingredients = <Ingredient>[];
+    for (final Object? raw in asJsonList(json['ingredients'])) {
+      if (ingredients.length >= maxIngredientsPerDish) {
+        break;
+      }
+      if (raw is! Map) {
+        continue;
+      }
+      final Ingredient ingredient = Ingredient.fromJson(asJsonMap(raw));
+      if (ingredient.name.isNotEmpty) {
+        ingredients.add(ingredient);
+      }
+    }
+    final List<String> steps = <String>[];
+    for (final Object? raw in asJsonList(json['steps'])) {
+      if (steps.length >= maxStepsPerDish) {
+        break;
+      }
+      final String step = cleanText(raw, maxStepLength);
+      if (step.isNotEmpty) {
+        steps.add(step);
+      }
+    }
+    final String rawId = asString(json['id']).trim();
     return Dish(
-      id: (json['id'] as String?) ?? newId(),
-      name: (json['name'] as String?) ?? 'Sans nom',
-      category: DishCategoryInfo.parse(json['category'] as String?),
-      servings: (json['servings'] as num?)?.toInt() ?? 4,
-      ingredients: ((json['ingredients'] as List<dynamic>?) ?? <dynamic>[])
-          .whereType<Map<String, dynamic>>()
-          .map(Ingredient.fromJson)
-          .toList(),
+      id: rawId.isEmpty || rawId.length > 120 ? newId() : rawId,
+      name: name.isEmpty ? 'Sans nom' : name,
+      category: DishCategoryInfo.parse(json['category']),
+      servings: asInt(json['servings'], 4).clamp(1, 50),
+      ingredients: ingredients,
+      steps: steps,
+      favorite: asBool(json['favorite'], false),
     );
   }
 }
@@ -329,13 +473,14 @@ class ExtraItem {
   }
 
   factory ExtraItem.fromJson(Map<String, dynamic> json) {
+    final String rawId = asString(json['id']).trim();
     return ExtraItem(
-      id: (json['id'] as String?) ?? newId(),
-      name: (json['name'] as String?) ?? '',
-      quantity: (json['quantity'] as num?)?.toDouble() ?? 1,
-      unit: UnitInfo.parse(json['unit'] as String?),
-      aisle: AisleInfo.parse(json['aisle'] as String?),
-      checked: (json['checked'] as bool?) ?? false,
+      id: rawId.isEmpty || rawId.length > 120 ? newId() : rawId,
+      name: cleanText(json['name'], maxIngredientNameLength),
+      quantity: cleanQuantity(json['quantity']),
+      unit: UnitInfo.parse(json['unit']),
+      aisle: AisleInfo.parse(json['aisle']),
+      checked: asBool(json['checked'], false),
     );
   }
 }
@@ -375,23 +520,30 @@ class AppSettings {
   }
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
-    List<Aisle> order = ((json['aisleOrder'] as List<dynamic>?) ?? <dynamic>[])
-        .map((dynamic e) => AisleInfo.parse(e as String?))
-        .toList();
+    final List<Aisle> order = <Aisle>[];
+    for (final Object? raw in asJsonList(json['aisleOrder'])) {
+      if (raw is! String) {
+        continue;
+      }
+      for (Aisle aisle in Aisle.values) {
+        if (aisle.name == raw && !order.contains(aisle)) {
+          order.add(aisle);
+        }
+      }
+    }
     for (Aisle aisle in Aisle.values) {
       if (!order.contains(aisle)) {
         order.add(aisle);
       }
     }
     return AppSettings(
-      servings: ((json['servings'] as num?)?.toInt() ?? 4).clamp(1, 10),
+      servings: asInt(json['servings'], 4).clamp(1, 10),
       aisleOrder: order,
-      reminderEnabled: (json['reminderEnabled'] as bool?) ?? false,
-      reminderDay: ((json['reminderDay'] as num?)?.toInt() ?? 6).clamp(1, 7),
-      reminderHour: ((json['reminderHour'] as num?)?.toInt() ?? 9).clamp(0, 23),
-      reminderMinute:
-          ((json['reminderMinute'] as num?)?.toInt() ?? 0).clamp(0, 59),
-      darkMode: (json['darkMode'] as bool?) ?? true,
+      reminderEnabled: asBool(json['reminderEnabled'], false),
+      reminderDay: asInt(json['reminderDay'], 6).clamp(1, 7),
+      reminderHour: asInt(json['reminderHour'], 9).clamp(0, 23),
+      reminderMinute: asInt(json['reminderMinute'], 0).clamp(0, 59),
+      darkMode: asBool(json['darkMode'], true),
     );
   }
 }
@@ -444,71 +596,101 @@ class AppData {
   }
 
   factory AppData.fromJson(Map<String, dynamic> json) {
-    Map<String, Map<int, String>> plan = <String, Map<int, String>>{};
-    ((json['plan'] as Map<String, dynamic>?) ?? <String, dynamic>{})
-        .forEach((String week, dynamic value) {
-      if (value is Map<String, dynamic>) {
-        Map<int, String> slots = <int, String>{};
-        value.forEach((String key, dynamic dishId) {
-          int? slot = int.tryParse(key);
-          if (slot != null && dishId is String) {
-            slots[slot] = dishId;
-          }
-        });
-        if (slots.isNotEmpty) {
-          plan[week] = slots;
+    final List<Dish> dishes = <Dish>[];
+    for (final Object? raw in asJsonList(json['dishes'])) {
+      if (dishes.length >= maxDishes) {
+        break;
+      }
+      if (raw is Map) {
+        dishes.add(Dish.fromJson(asJsonMap(raw)));
+      }
+    }
+
+    final Map<String, Map<int, String>> plan = <String, Map<int, String>>{};
+    asJsonMap(json['plan']).forEach((String week, Object? value) {
+      if (!isValidWeekKey(week) || value is! Map) {
+        return;
+      }
+      final Map<int, String> slots = <int, String>{};
+      asJsonMap(value).forEach((String key, Object? rawId) {
+        final int? slot = int.tryParse(key);
+        if (slot != null &&
+            slot >= 0 &&
+            slot < 21 &&
+            rawId is String &&
+            rawId.isNotEmpty &&
+            rawId.length <= 120) {
+          slots[slot] = rawId;
+        }
+      });
+      if (slots.isNotEmpty) {
+        plan[week] = slots;
+      }
+    });
+
+    final Map<String, List<ExtraItem>> extras = <String, List<ExtraItem>>{};
+    asJsonMap(json['extras']).forEach((String week, Object? value) {
+      if (!isValidWeekKey(week) || value is! List) {
+        return;
+      }
+      final List<ExtraItem> items = <ExtraItem>[];
+      for (final Object? raw in value) {
+        if (items.length >= maxExtrasPerWeek) {
+          break;
+        }
+        if (raw is! Map) {
+          continue;
+        }
+        final ExtraItem item = ExtraItem.fromJson(asJsonMap(raw));
+        if (item.name.isNotEmpty) {
+          items.add(item);
         }
       }
-    });
-
-    Map<String, List<ExtraItem>> extras = <String, List<ExtraItem>>{};
-    ((json['extras'] as Map<String, dynamic>?) ?? <String, dynamic>{})
-        .forEach((String week, dynamic value) {
-      if (value is List<dynamic>) {
-        List<ExtraItem> items = value
-            .whereType<Map<String, dynamic>>()
-            .map(ExtraItem.fromJson)
-            .toList();
-        if (items.isNotEmpty) {
-          extras[week] = items;
-        }
-      }
-    });
-
-    Map<String, List<String>> checked = <String, List<String>>{};
-    ((json['checked'] as Map<String, dynamic>?) ?? <String, dynamic>{})
-        .forEach((String week, dynamic value) {
-      if (value is List<dynamic>) {
-        checked[week] = value.whereType<String>().toList();
-      }
-    });
-
-    Map<String, List<String>> removed = <String, List<String>>{};
-    ((json['removed'] as Map<String, dynamic>?) ?? <String, dynamic>{})
-        .forEach((String week, dynamic value) {
-      if (value is List<dynamic>) {
-        removed[week] = value.whereType<String>().toList();
+      if (items.isNotEmpty) {
+        extras[week] = items;
       }
     });
 
     return AppData(
-      dishes: ((json['dishes'] as List<dynamic>?) ?? <dynamic>[])
-          .whereType<Map<String, dynamic>>()
-          .map(Dish.fromJson)
-          .toList(),
+      dishes: dishes,
       plan: plan,
       extras: extras,
-      checked: checked,
-      removed: removed,
-      settings: json['settings'] is Map<String, dynamic>
-          ? AppSettings.fromJson(json['settings'] as Map<String, dynamic>)
-          : AppSettings(),
+      checked: _weekKeyLists(json['checked']),
+      removed: _weekKeyLists(json['removed']),
+      settings: AppSettings.fromJson(asJsonMap(json['settings'])),
     );
   }
 
   AppData copy() {
     return AppData.fromJson(toJson());
   }
+}
+
+/// Lit une carte semaine -> liste de clés (articles cochés ou retirés).
+Map<String, List<String>> _weekKeyLists(Object? value) {
+  final Map<String, List<String>> result = <String, List<String>>{};
+  asJsonMap(value).forEach((String week, Object? raw) {
+    if (!isValidWeekKey(week) || raw is! List) {
+      return;
+    }
+    final Set<String> seen = <String>{};
+    final List<String> keys = <String>[];
+    for (final Object? entry in raw) {
+      if (keys.length >= maxListPerWeek) {
+        break;
+      }
+      if (entry is String &&
+          entry.isNotEmpty &&
+          entry.length <= 200 &&
+          seen.add(entry)) {
+        keys.add(entry);
+      }
+    }
+    if (keys.isNotEmpty) {
+      result[week] = keys;
+    }
+  });
+  return result;
 }
 
 /// Date du lundi de la semaine qui contient [date].
@@ -530,13 +712,14 @@ String dateKey(DateTime date) {
       '${two(date.month)}-${two(date.day)}';
 }
 
+final Random _idRandom = Random();
 int _idCounter = 0;
 
 /// Identifiant unique local, sans aucun service en ligne.
 String newId() {
   _idCounter++;
   return '${DateTime.now().microsecondsSinceEpoch}_$_idCounter'
-      '${Random().nextInt(9999)}';
+      '${_idRandom.nextInt(9999)}';
 }
 
 const List<String> frenchWeekdays = <String>[

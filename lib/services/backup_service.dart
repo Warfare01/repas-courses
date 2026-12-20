@@ -24,6 +24,11 @@ class TransferResult {
 class BackupService {
   static const String _codeMarker = 'REPAS-CODE:';
 
+  /// Taille maximale lue depuis un fichier ou un texte collé : un fichier
+  /// abîmé ne peut pas faire consommer toute la mémoire de l'appareil.
+  static const int maxImportBytes = 5 * 1024 * 1024;
+  static const int maxTextLength = maxImportBytes;
+
   static String fileContent(AppData data) {
     return const JsonEncoder.withIndent('  ').convert(data.toJson());
   }
@@ -66,6 +71,7 @@ class BackupService {
   }
 
   /// Lit un fichier de sauvegarde choisi par la personne.
+  /// Lève [FormatException] si le fichier est trop volumineux.
   static Future<AppData?> pickImportFile() async {
     final PlatformFile? file = await FilePicker.pickFile(
       dialogTitle: 'Choisir une sauvegarde',
@@ -75,7 +81,21 @@ class BackupService {
     if (file == null) {
       return null;
     }
-    final Uint8List bytes = await file.readAsBytes();
+    const FormatException tooLarge =
+        FormatException('Fichier trop volumineux (5 Mo maximum).');
+    final int? knownSize = file.lengthSync();
+    if (knownSize != null && knownSize > maxImportBytes) {
+      throw tooLarge;
+    }
+    // Lecture par morceaux : on ne garde jamais plus de 5 Mo en mémoire.
+    final BytesBuilder builder = BytesBuilder(copy: false);
+    await for (final Uint8List chunk in file.readAsByteStream()) {
+      if (builder.length + chunk.length > maxImportBytes) {
+        throw tooLarge;
+      }
+      builder.add(chunk);
+    }
+    final Uint8List bytes = builder.takeBytes();
     final String text = utf8.decode(bytes, allowMalformed: true);
     return decodeText(text);
   }
@@ -99,6 +119,9 @@ class BackupService {
 
   /// Lit un texte copié (message, e-mail) ou le contenu d'un fichier.
   static AppData? decodeText(String text) {
+    if (text.length > maxTextLength) {
+      return null;
+    }
     final String trimmed = text.trim();
     if (trimmed.isEmpty) {
       return null;

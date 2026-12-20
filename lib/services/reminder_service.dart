@@ -1,4 +1,3 @@
-import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/data/latest_all.dart' as tzdata;
@@ -32,9 +31,12 @@ class ReminderService {
     if (kIsWeb) {
       return false;
     }
-    return Platform.isAndroid || Platform.isWindows;
+    return defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.windows;
   }
 
+  /// Initialisation à la demande : les données de fuseaux horaires ne sont
+  /// chargées que si un rappel est réellement programmé (économie de mémoire).
   static Future<void> init() async {
     if (!supported || _initialized) {
       return;
@@ -164,11 +166,14 @@ class ReminderService {
       if (!next.isAfter(now)) {
         next = next.add(const Duration(days: 7));
       }
+      // tz.local vaut UTC tant qu'aucun fuseau système n'est chargé : on
+      // convertit l'heure locale de l'appareil en UTC pour que le rappel
+      // tombe à la bonne heure.
       await _plugin.zonedSchedule(
         id: _notificationId,
         title: title,
         body: body,
-        scheduledDate: tz.TZDateTime.from(next, tz.local),
+        scheduledDate: tz.TZDateTime.from(next.toUtc(), tz.UTC),
         notificationDetails: _details,
         androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
         matchDateTimeComponents: DateTimeComponents.dayOfWeekAndTime,
@@ -183,7 +188,7 @@ class ReminderService {
   }
 
   static Future<void> cancel() async {
-    if (!supported) {
+    if (!supported || !_initialized) {
       return;
     }
     try {
@@ -194,6 +199,10 @@ class ReminderService {
   }
 
   static Future<void> openSystemSettings() async {
+    if (!supported) {
+      return;
+    }
+    await init();
     try {
       if (defaultTargetPlatform == TargetPlatform.android) {
         await _plugin

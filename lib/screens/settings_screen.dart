@@ -70,7 +70,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _importFile() async {
     await _run(() async {
-      final AppData? data = await BackupService.pickImportFile();
+      AppData? data;
+      try {
+        data = await BackupService.pickImportFile();
+      } on FormatException catch (error) {
+        if (mounted) {
+          showMessage(context, error.message);
+        }
+        return;
+      } catch (_) {
+        if (mounted) {
+          showMessage(context, 'Impossible de lire ce fichier.');
+        }
+        return;
+      }
       if (!mounted) {
         return;
       }
@@ -127,10 +140,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 380),
           child: Padding(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.fromLTRB(20, 22, 20, 18),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
+                const Icon(Icons.qr_code_2, size: 30),
+                const SizedBox(height: 6),
                 const Text(
                   'Liste de courses',
                   style: TextStyle(
@@ -141,11 +156,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 14),
                 Container(
                   padding: const EdgeInsets.all(12),
-                  color: Colors.white,
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
                   child: QrImageView(
                     data: payload,
                     version: QrVersions.auto,
-                    size: 280,
+                    size: 260,
                     backgroundColor: Colors.white,
                     eyeStyle: const QrEyeStyle(
                       eyeShape: QrEyeShape.square,
@@ -289,6 +307,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final AppSettings settings = store.data.settings;
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     return Stack(
       children: <Widget>[
         ListView(
@@ -297,49 +316,43 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _Section(
               title: 'Portions de la maison',
               icon: Icons.people_outline,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              child: Row(
                 children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      IconButton.filledTonal(
-                        onPressed: settings.servings > 1
-                            ? () => store.setServings(settings.servings - 1)
-                            : null,
-                        icon: const Icon(Icons.remove),
-                        tooltip: 'Moins',
-                      ),
-                      Expanded(
-                        child: Column(
-                          children: <Widget>[
-                            Text(
-                              '${settings.servings} portions',
-                              style: const TextStyle(
-                                fontSize: 20,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              'Les quantités des recettes sont adaptées.',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .onSurfaceVariant,
-                              ),
-                            ),
-                          ],
+                  IconButton.filledTonal(
+                    onPressed: settings.servings > 1
+                        ? () => store.setServings(settings.servings - 1)
+                        : null,
+                    icon: const Icon(Icons.remove),
+                    tooltip: 'Moins',
+                  ),
+                  Expanded(
+                    child: Column(
+                      children: <Widget>[
+                        Text(
+                          '${settings.servings} portions',
+                          style: const TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
-                      ),
-                      IconButton.filledTonal(
-                        onPressed: settings.servings < 10
-                            ? () => store.setServings(settings.servings + 1)
-                            : null,
-                        icon: const Icon(Icons.add),
-                        tooltip: 'Plus',
-                      ),
-                    ],
+                        const SizedBox(height: 2),
+                        Text(
+                          'Les quantités des recettes sont adaptées.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton.filledTonal(
+                    onPressed: settings.servings < 10
+                        ? () => store.setServings(settings.servings + 1)
+                        : null,
+                    icon: const Icon(Icons.add),
+                    tooltip: 'Plus',
                   ),
                 ],
               ),
@@ -348,6 +361,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _Section(
               title: 'Ordre des rayons',
               icon: Icons.reorder,
+              subtitle: 'Glisse pour changer l\'ordre de la liste de courses.',
               child: ReorderableListView.builder(
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
@@ -366,15 +380,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   return ListTile(
                     key: ValueKey<Aisle>(aisle),
                     contentPadding: EdgeInsets.zero,
-                    leading: CircleAvatar(
-                      radius: 16,
-                      backgroundColor: style.color.withValues(alpha: 0.18),
+                    dense: true,
+                    leading: Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: style.color.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
                       child: Icon(style.icon, size: 18, color: style.color),
                     ),
-                    title: Text(aisle.label),
+                    title: Text(
+                      aisle.label,
+                      style: const TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
                     trailing: ReorderableDragStartListener(
                       index: index,
-                      child: const Icon(Icons.drag_handle),
+                      child: Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: Icon(
+                          Icons.drag_handle,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
                     ),
                   );
                 },
@@ -443,16 +474,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: Theme.of(context)
-                          .colorScheme
-                          .primaryContainer
-                          .withValues(alpha: 0.5),
+                      color: scheme.primaryContainer.withValues(alpha: 0.5),
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: const Text(
-                      'Cette application ne se synchronise pas toute seule. '
-                      'Exporte pour transférer tes données.',
-                      style: TextStyle(fontWeight: FontWeight.w600),
+                    child: Row(
+                      children: <Widget>[
+                        Icon(Icons.info_outline,
+                            size: 18, color: scheme.onPrimaryContainer),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'Cette application ne se synchronise pas toute seule. '
+                            'Exporte pour transférer tes données.',
+                            style: TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                   const SizedBox(height: 14),
@@ -486,6 +523,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         label: const Text('Afficher un QR code'),
                       ),
                     ],
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'Les fichiers importés sont limités à 5 Mo et leur contenu '
+                    'est vérifié avant d\'être ajouté.',
+                    style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
                   ),
                 ],
               ),
@@ -548,6 +591,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Mode sombre'),
+                subtitle: const Text('Un thème reposant pour le soir.'),
                 value: settings.darkMode,
                 onChanged: (bool value) => store.setDarkMode(value),
               ),
@@ -558,16 +602,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 padding: const EdgeInsets.all(16),
                 child: Row(
                   children: <Widget>[
-                    const Icon(Icons.lock_outline, size: 20),
-                    const SizedBox(width: 10),
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: scheme.primaryContainer,
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                      child: Icon(
+                        Icons.lock_outline,
+                        size: 19,
+                        color: scheme.onPrimaryContainer,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
                     Expanded(
                       child: Text(
                         'Aucun compte, aucune publicité, aucune donnée envoyée '
                         'à l\'extérieur. Tout reste sur cet appareil.',
                         style: TextStyle(
-                          fontSize: 12,
-                          color:
-                              Theme.of(context).colorScheme.onSurfaceVariant,
+                          fontSize: 12.5,
+                          color: scheme.onSurfaceVariant,
                         ),
                       ),
                     ),
@@ -595,14 +650,17 @@ class _Section extends StatelessWidget {
     required this.title,
     required this.icon,
     required this.child,
+    this.subtitle,
   });
 
   final String title;
   final IconData icon;
   final Widget child;
+  final String? subtitle;
 
   @override
   Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     return Card(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
@@ -611,17 +669,34 @@ class _Section extends StatelessWidget {
           children: <Widget>[
             Row(
               children: <Widget>[
-                Icon(icon, size: 20),
-                const SizedBox(width: 8),
-                Text(
-                  title,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: scheme.primaryContainer.withValues(alpha: 0.75),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(icon, size: 19, color: scheme.onPrimaryContainer),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
               ],
             ),
+            if (subtitle != null) ...<Widget>[
+              const SizedBox(height: 6),
+              Text(
+                subtitle!,
+                style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
+              ),
+            ],
             const SizedBox(height: 10),
             child,
           ],
@@ -643,6 +718,7 @@ class _ReminderBanner extends StatelessWidget {
     final bool problem = status.state == ReminderState.blocked ||
         status.state == ReminderState.unsupported ||
         status.state == ReminderState.error;
+    final bool good = status.state == ReminderState.scheduled;
 
     final String message;
     switch (status.state) {
@@ -667,15 +743,33 @@ class _ReminderBanner extends StatelessWidget {
       decoration: BoxDecoration(
         color: problem
             ? scheme.errorContainer.withValues(alpha: 0.6)
-            : scheme.surfaceContainerHighest,
+            : good
+                ? scheme.primaryContainer.withValues(alpha: 0.55)
+                : scheme.surfaceContainerHighest,
         borderRadius: BorderRadius.circular(12),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Text(
-            message,
-            style: const TextStyle(fontSize: 13),
+          Row(
+            children: <Widget>[
+              Icon(
+                good
+                    ? Icons.check_circle_outline
+                    : problem
+                        ? Icons.warning_amber_rounded
+                        : Icons.info_outline,
+                size: 18,
+                color: problem ? scheme.error : scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  message,
+                  style: const TextStyle(fontSize: 13),
+                ),
+              ),
+            ],
           ),
           if (status.isBlocked && ReminderService.canOpenSettings) ...<Widget>[
             const SizedBox(height: 8),
@@ -701,10 +795,10 @@ class _SyncAddress extends StatelessWidget {
   Widget build(BuildContext context) {
     final ColorScheme scheme = Theme.of(context).colorScheme;
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: scheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(12),
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(14),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -738,14 +832,15 @@ class _SyncAddress extends StatelessWidget {
             style: const TextStyle(
               fontSize: 22,
               fontWeight: FontWeight.w700,
-              letterSpacing: 6,
+              letterSpacing: 5,
             ),
           ),
           const SizedBox(height: 8),
           Text(
             'Le code sert de clé de chiffrement : il n\'est jamais envoyé sur '
-            'le réseau. Sur l\'autre appareil : Réglages, Synchroniser deux '
-            'appareils, Envoyer vers un autre appareil.',
+            'le réseau. Après 5 codes faux, la réception se bloque 30 secondes. '
+            'Sur l\'autre appareil : Réglages, Synchroniser deux appareils, '
+            'Envoyer vers un autre appareil.',
             style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
           ),
         ],
@@ -782,62 +877,76 @@ class _SendDialogState extends State<_SendDialog> {
   }
 
   void _submit() {
-    if (_address.text.trim().isEmpty) {
+    final String address = _address.text.trim();
+    final String code = _code.text.trim();
+    if (address.isEmpty) {
       setState(() => _error = 'Tape l\'adresse affichée sur l\'autre appareil.');
       return;
     }
-    if (_code.text.trim().length < 4) {
-      setState(() => _error = 'Tape le code affiché sur l\'autre appareil.');
+    if (address.length > 220) {
+      setState(() => _error = 'Cette adresse est trop longue.');
       return;
     }
-    Navigator.of(context)
-        .pop(SyncTarget(_address.text.trim(), _code.text.trim()));
+    if (code.length != 8) {
+      setState(() => _error = 'Le code contient 8 chiffres.');
+      return;
+    }
+    setState(() => _error = null);
+    Navigator.of(context).pop(SyncTarget(address, code));
   }
 
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
       title: const Text('Envoyer vers un autre appareil'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          const Text(
-            'Sur l\'autre appareil, ouvre Réglages, puis Synchroniser deux '
-            'appareils, puis Recevoir sur cet appareil.',
-            style: TextStyle(fontSize: 13),
-          ),
-          const SizedBox(height: 14),
-          TextField(
-            controller: _address,
-            autofocus: true,
-            keyboardType: TextInputType.url,
-            decoration: const InputDecoration(
-              labelText: 'Adresse',
-              hintText: '192.168.1.12:8737',
-              prefixIcon: Icon(Icons.lan_outlined),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            const Text(
+              'Sur l\'autre appareil, ouvre Réglages, puis Synchroniser deux '
+              'appareils, puis Recevoir sur cet appareil.',
+              style: TextStyle(fontSize: 13),
             ),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _code,
-            keyboardType: TextInputType.number,
-            maxLength: 6,
-            decoration: const InputDecoration(
-              labelText: 'Code',
-              hintText: '123456',
-              prefixIcon: Icon(Icons.pin_outlined),
-            ),
-          ),
-          if (_error != null)
-            Text(
-              _error!,
-              style: TextStyle(
-                fontSize: 12,
-                color: Theme.of(context).colorScheme.error,
+            const SizedBox(height: 14),
+            TextField(
+              controller: _address,
+              autofocus: true,
+              keyboardType: TextInputType.url,
+              inputFormatters: <TextInputFormatter>[
+                LengthLimitingTextInputFormatter(220),
+              ],
+              decoration: const InputDecoration(
+                labelText: 'Adresse',
+                hintText: '192.168.1.12:8737',
+                prefixIcon: Icon(Icons.lan_outlined),
               ),
             ),
-        ],
+            const SizedBox(height: 12),
+            TextField(
+              controller: _code,
+              keyboardType: TextInputType.number,
+              maxLength: 8,
+              inputFormatters: <TextInputFormatter>[
+                FilteringTextInputFormatter.digitsOnly,
+              ],
+              decoration: const InputDecoration(
+                labelText: 'Code',
+                hintText: '12345678',
+                prefixIcon: Icon(Icons.pin_outlined),
+              ),
+            ),
+            if (_error != null)
+              Text(
+                _error!,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(context).colorScheme.error,
+                ),
+              ),
+          ],
+        ),
       ),
       actions: <Widget>[
         TextButton(
