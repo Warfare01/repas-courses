@@ -42,6 +42,11 @@ class SyncService {
   /// Horloge, remplaçable par les tests.
   static DateTime Function() now = DateTime.now;
 
+  /// Délais de lecture du corps d'une requête : inactivité, puis durée
+  /// totale. Modifiables par les tests.
+  static Duration bodyIdleTimeout = const Duration(seconds: 10);
+  static Duration bodyTotalTimeout = const Duration(seconds: 30);
+
   /// Réception en cours sur cet appareil, s'il y en a une.
   static SyncService? current;
 
@@ -245,8 +250,8 @@ class SyncService {
             rawBody = await _readBytes(
               request,
               _maxBodyBytes,
-              idleTimeout: const Duration(seconds: 10),
-              totalTimeout: const Duration(seconds: 30),
+              idleTimeout: bodyIdleTimeout,
+              totalTimeout: bodyTotalTimeout,
             );
           } on TimeoutException {
             release();
@@ -531,27 +536,67 @@ Future<List<int>?> _readBytes(
   int maxBytes, {
   Duration? idleTimeout,
   Duration? totalTimeout,
-}) async {
+}) {
   final BytesBuilder builder = BytesBuilder(copy: false);
-  final Stream<List<int>> source =
-      idleTimeout == null ? stream : stream.timeout(idleTimeout);
-  final Stopwatch clock = Stopwatch()..start();
-  try {
-    await for (final List<int> chunk in source) {
-      if (totalTimeout != null && clock.elapsed > totalTimeout) {
-        throw TimeoutException('Lecture trop longue', totalTimeout);
+  final Completer<List<int>?> completer = Completer<List<int>?>();
+  Timer? idleTimer;
+  Timer? totalTimer;
+
+  // Résultat déjà décidé : la suite du flux est ignorée. On ne coupe pas
+  // l'abonnement tout de suite, pour que l'appelant puisse encore envoyer sa
+  // réponse (408, 413) avant que la connexion ne se ferme.
+  bool decided = false;
+  void decide(List<int>? result, Object? error) {
+    if (decided) {
+      return;
+    }
+    decided = true;
+    idleTimer?.cancel();
+    totalTimer?.cancel();
+    if (error != null) {
+      completer.completeError(error);
+    } else {
+      completer.complete(result);
+    }
+  }
+
+  void armIdle() {
+    idleTimer?.cancel();
+    if (idleTimeout == null || decided) {
+      return;
+    }
+    idleTimer = Timer(idleTimeout, () {
+      decide(null, TimeoutException('Lecture inactive', idleTimeout));
+    });
+  }
+
+  stream.listen(
+    (List<int> chunk) {
+      if (decided) {
+        return;
       }
       if (builder.length + chunk.length > maxBytes) {
-        return null;
+        decide(null, null);
+        return;
       }
       builder.add(chunk);
-    }
-  } on TimeoutException {
-    rethrow;
-  } catch (_) {
-    return null;
+      armIdle();
+    },
+    onError: (Object _) => decide(null, null),
+    onDone: () {
+      if (!decided) {
+        decide(builder.takeBytes(), null);
+      }
+    },
+    cancelOnError: true,
+  );
+  if (totalTimeout != null) {
+    totalTimer = Timer(totalTimeout, () {
+      decide(null, TimeoutException('Lecture trop longue', totalTimeout));
+    });
   }
-  return builder.takeBytes();
+  armIdle();
+  return completer.future;
 }
 
 /// Lit une réponse texte avec une limite de taille et de durée.

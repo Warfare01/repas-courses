@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -150,6 +151,102 @@ void main() {
     );
     expect(result.isOk, isTrue, reason: result.message);
     expect(host.data.dishes.length, 2);
+  });
+
+  test('un corps muet est coupé et reçoit une erreur 408', () async {
+    final Duration oldIdle = SyncService.bodyIdleTimeout;
+    final Duration oldTotal = SyncService.bodyTotalTimeout;
+    SyncService.bodyIdleTimeout = const Duration(milliseconds: 300);
+    SyncService.bodyTotalTimeout = const Duration(seconds: 5);
+    addTearDown(() {
+      SyncService.bodyIdleTimeout = oldIdle;
+      SyncService.bodyTotalTimeout = oldTotal;
+    });
+    final AppStore host = storeWith('Soupe');
+    final SyncService service =
+        await SyncService.start(store: host, loopbackOnly: true);
+    addTearDown(service.stop);
+
+    final Socket socket = await Socket.connect('127.0.0.1', service.port);
+    addTearDown(socket.destroy);
+    final StringBuffer received = StringBuffer();
+    final Completer<void> closed = Completer<void>();
+    socket.listen(
+      (List<int> data) => received.write(utf8.decode(data, allowMalformed: true)),
+      onDone: () {
+        if (!closed.isCompleted) closed.complete();
+      },
+      onError: (Object _) {
+        if (!closed.isCompleted) closed.complete();
+      },
+    );
+    socket.write(
+      'POST /sync HTTP/1.1\r\nHost: 127.0.0.1\r\n'
+      'Content-Type: application/json\r\nContent-Length: 100\r\n\r\n',
+    );
+    socket.write('{"a":');
+    await socket.flush();
+    final Stopwatch clock = Stopwatch()..start();
+    await closed.future.timeout(const Duration(seconds: 5));
+
+    expect(clock.elapsedMilliseconds, greaterThanOrEqualTo(250));
+    expect(clock.elapsedMilliseconds, lessThan(4000));
+    expect(received.toString(), contains('408'));
+    expect(host.data.dishes.length, 1);
+  });
+
+  test('un corps envoyé en petits morceaux est coupé à l\'échéance', () async {
+    final Duration oldIdle = SyncService.bodyIdleTimeout;
+    final Duration oldTotal = SyncService.bodyTotalTimeout;
+    SyncService.bodyIdleTimeout = const Duration(milliseconds: 700);
+    SyncService.bodyTotalTimeout = const Duration(milliseconds: 900);
+    addTearDown(() {
+      SyncService.bodyIdleTimeout = oldIdle;
+      SyncService.bodyTotalTimeout = oldTotal;
+    });
+    final AppStore host = storeWith('Soupe');
+    final SyncService service =
+        await SyncService.start(store: host, loopbackOnly: true);
+    addTearDown(service.stop);
+
+    final Socket socket = await Socket.connect('127.0.0.1', service.port);
+    addTearDown(socket.destroy);
+    final StringBuffer received = StringBuffer();
+    final Completer<void> closed = Completer<void>();
+    socket.listen(
+      (List<int> data) => received.write(utf8.decode(data, allowMalformed: true)),
+      onDone: () {
+        if (!closed.isCompleted) closed.complete();
+      },
+      onError: (Object _) {
+        if (!closed.isCompleted) closed.complete();
+      },
+    );
+    socket.write(
+      'POST /sync HTTP/1.1\r\nHost: 127.0.0.1\r\n'
+      'Content-Type: application/json\r\nContent-Length: 1000\r\n\r\n',
+    );
+    // Un espace toutes les 200 ms : jamais 700 ms de silence, mais la durée
+    // totale dépasse les 900 ms.
+    final Timer ticker = Timer.periodic(
+      const Duration(milliseconds: 200),
+      (Timer timer) {
+        if (closed.isCompleted) {
+          timer.cancel();
+          return;
+        }
+        socket.write(' ');
+      },
+    );
+    addTearDown(ticker.cancel);
+    final Stopwatch clock = Stopwatch()..start();
+    await closed.future.timeout(const Duration(seconds: 5));
+    ticker.cancel();
+
+    expect(clock.elapsedMilliseconds, greaterThanOrEqualTo(800));
+    expect(clock.elapsedMilliseconds, lessThan(2500));
+    expect(received.toString(), contains('408'));
+    expect(host.data.dishes.length, 1);
   });
 
   test('après cinq codes faux, la réception se bloque', () async {

@@ -18,6 +18,8 @@ class SyncService {
 
   /// Même champ que dans l'application installée, pour garder la même API.
   static DateTime Function() now = DateTime.now;
+  static Duration bodyIdleTimeout = const Duration(seconds: 10);
+  static Duration bodyTotalTimeout = const Duration(seconds: 30);
 
   int get port => 0;
 
