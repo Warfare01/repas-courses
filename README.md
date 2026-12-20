@@ -258,8 +258,10 @@ internet et sans compte.
 - Le code protège l'échange : un appareil sans le bon code est refusé.
 - Rien ne passe par internet : la connexion reste sur le réseau local.
 - La réception n'écoute que sur une seule adresse locale : celle du Wi-Fi en
-  priorité, sinon celle du câble. Les interfaces virtuelles (VPN, machines
-  virtuelles, conteneurs) ne sont pas exposées.
+  priorité, sinon celle du câble. Les interfaces virtuelles connues (VPN,
+  machines virtuelles, conteneurs) et les adresses 100.64.0.0/10 sont
+  ignorées. Si l'appareil n'a qu'un VPN comme réseau, aucune adresse n'est
+  proposée.
 - Les données sont chiffrées pendant l'échange, en AES-256-GCM. La clé est
   fabriquée à partir du code et d'un sel aléatoire (PBKDF2-HMAC-SHA256,
   210 000 tours). Le code circule seulement de l'écran à la main : il n'est

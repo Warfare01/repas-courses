@@ -209,14 +209,16 @@ void main() {
     expect(host.data.dishes.length, 1);
   });
 
-  test('le blocage se lève après le délai', () async {
-    final Duration old = SyncService.lockoutDuration;
-    // Plus long que la dérivation de clé de l'appareil qui envoie (≈ 1 s).
-    SyncService.lockoutDuration = const Duration(seconds: 3);
-    addTearDown(() => SyncService.lockoutDuration = old);
+    test('le blocage se lève après le délai', () async {
+    // Horloge simulée : le test ne dépend pas de la vitesse de la machine.
+    DateTime fake = DateTime(2026, 1, 1, 12);
+    final DateTime Function() oldClock = SyncService.now;
+    SyncService.now = () => fake;
+    addTearDown(() => SyncService.now = oldClock);
     final AppStore host = storeWith('Soupe');
     final AppStore guest = storeWith('Tarte');
-    final SyncService service = await SyncService.start(store: host, loopbackOnly: true);
+    final SyncService service =
+        await SyncService.start(store: host, loopbackOnly: true);
     addTearDown(service.stop);
     final String wrongCode =
         service.code == '00000000' ? '11111111' : '00000000';
@@ -236,7 +238,7 @@ void main() {
     expect(blocked.isOk, isFalse);
     expect(blocked.message, contains('Trop d\'essais'));
 
-    await Future<void>.delayed(const Duration(milliseconds: 3300));
+    fake = fake.add(const Duration(seconds: 31));
     final SyncSendResult after = await SyncService.send(
       data: guest.exportData(),
       address: '127.0.0.1:${service.port}',

@@ -9,6 +9,7 @@ import 'package:cryptography/cryptography.dart';
 
 import '../models.dart';
 import '../store.dart';
+import 'sync_address.dart';
 import 'sync_result.dart';
 
 /// Synchronisation directe entre deux appareils du même réseau Wi-Fi.
@@ -37,6 +38,9 @@ class SyncService {
   /// Durée du blocage d'un appareil après [_maxFailures] échecs de code.
   /// Modifiable par les tests.
   static Duration lockoutDuration = const Duration(seconds: 30);
+
+  /// Horloge, remplaçable par les tests.
+  static DateTime Function() now = DateTime.now;
 
   /// Réception en cours sur cet appareil, s'il y en a une.
   static SyncService? current;
@@ -170,7 +174,7 @@ class SyncService {
         // de requêtes simultanées ne peut pas dépasser la limite.
         final String source =
             request.connectionInfo?.remoteAddress.address ?? 'inconnu';
-        final DateTime now = DateTime.now();
+        final DateTime now = SyncService.now();
         _Attempts? known = _attempts[source];
         if (known == null) {
           if (_attempts.length >= _maxSources) {
@@ -188,6 +192,7 @@ class SyncService {
           _attempts[source] = known;
         }
         final _Attempts attempts = known;
+        attempts.expireFailures(now);
         final DateTime? lockedUntil = attempts.lockedUntil;
         if (lockedUntil != null) {
           if (now.isBefore(lockedUntil)) {
@@ -233,7 +238,18 @@ class SyncService {
             return;
           }
 
-          final List<int>? rawBody = await _readBytes(request, _maxBodyBytes);
+          List<int>? rawBody;
+          try {
+            rawBody = await _readBytes(
+              request,
+              _maxBodyBytes,
+              timeout: const Duration(seconds: 15),
+            );
+          } on TimeoutException {
+            release();
+            await refuse(HttpStatus.requestTimeout, 'timeout');
+            return;
+          }
           if (rawBody == null) {
             release();
             await refuse(HttpStatus.requestEntityTooLarge, 'size');
@@ -261,9 +277,11 @@ class SyncService {
             // Seul un échec de déchiffrement compte comme essai de code :
             // code faux, ou message modifié en route.
             attempts.failures++;
+            attempts.lastFailure = now;
             if (attempts.failures >= _maxFailures) {
               attempts.failures = 0;
-              attempts.lockedUntil = DateTime.now().add(lockoutDuration);
+              attempts.lastFailure = null;
+              attempts.lockedUntil = now.add(lockoutDuration);
             }
             await refuse(HttpStatus.forbidden, 'code');
             return;
@@ -468,64 +486,21 @@ class SyncService {
     return uri.replace(path: '/sync', query: null, fragment: null);
   }
 
-  /// Noms d'interfaces virtuelles : VPN, machines virtuelles, conteneurs,
-  /// ponts. Elles ne servent pas à la synchronisation et ne sont pas exposées.
-  static final RegExp _virtualName = RegExp(
-    r'veethernet|vmware|vmnet|virtualbox|vbox|hyper-v|wsl|docker|^br-|^virbr|'
-    r'^veth|^tun|^tap|^wg\d|^utun|^awdl|^llw|^bridge|^p2p|^rmnet|^pdp_ip|'
-    r'tailscale|zerotier|loopback|^lo\d*$|bluetooth|^bt\d',
-    caseSensitive: false,
-  );
-
-  /// Noms habituels du Wi-Fi et du câble selon les systèmes.
-  static final RegExp _wifiName = RegExp(
-    r'wi-fi|wifi|wlan|wlp|wlx|wireless|sans fil|^en\d',
-    caseSensitive: false,
-  );
-  static final RegExp _wiredName = RegExp(
-    r'ethernet|^eth\d|^enp|^ens|^eno|local area|câble',
-    caseSensitive: false,
-  );
-
-  /// Choisit l'adresse locale de la réception : le Wi-Fi d'abord, puis le
-  /// câble, puis la première interface physique trouvée.
+  /// Choisit l'adresse locale de la réception (voir [pickSyncAddress]).
   static Future<InternetAddress?> _primaryAddress() async {
     try {
       final List<NetworkInterface> interfaces = await NetworkInterface.list(
         type: InternetAddressType.IPv4,
         includeLoopback: false,
       );
-      final List<_Candidate> candidates = <_Candidate>[];
-      int order = 0;
-      for (final NetworkInterface interface in interfaces) {
-        final String name = interface.name;
-        if (_virtualName.hasMatch(name)) {
-          continue;
-        }
-        final int rank = _wifiName.hasMatch(name)
-            ? 0
-            : (_wiredName.hasMatch(name) ? 1 : 2);
-        for (final InternetAddress address in interface.addresses) {
-          final String ip = address.address;
-          if (address.type != InternetAddressType.IPv4 ||
-              address.isLoopback ||
-              ip.startsWith('169.254.') ||
-              ip.startsWith('0.')) {
-            continue;
-          }
-          candidates.add(_Candidate(rank, order++, address));
-        }
-      }
-      if (candidates.isEmpty) {
-        return null;
-      }
-      candidates.sort((_Candidate a, _Candidate b) {
-        final int byRank = a.rank.compareTo(b.rank);
-        return byRank != 0 ? byRank : a.order.compareTo(b.order);
-      });
-      return candidates.first.address;
+      return pickSyncAddress(
+        interfaces.map(
+          (NetworkInterface interface) =>
+              SyncInterface(interface.name, interface.addresses),
+        ),
+      );
     } catch (_) {
-      // Pas de réseau : la liste reste vide, l'écran l'indique.
+      // Pas de réseau : aucune adresse, l'écran l'indique.
       return null;
     }
   }
@@ -540,25 +515,27 @@ class SyncService {
   }
 }
 
-/// Adresse locale et son ordre de préférence.
-class _Candidate {
-  const _Candidate(this.rank, this.order, this.address);
-
-  final int rank;
-  final int order;
-  final InternetAddress address;
-}
-
 /// Lit un flux d'octets sans jamais dépasser [maxBytes].
-Future<List<int>?> _readBytes(Stream<List<int>> stream, int maxBytes) async {
+///
+/// Renvoie `null` si le flux est trop gros ou coupé, et lève [TimeoutException]
+/// si plus rien n'arrive pendant [timeout].
+Future<List<int>?> _readBytes(
+  Stream<List<int>> stream,
+  int maxBytes, {
+  Duration? timeout,
+}) async {
   final BytesBuilder builder = BytesBuilder(copy: false);
+  final Stream<List<int>> source =
+      timeout == null ? stream : stream.timeout(timeout);
   try {
-    await for (final List<int> chunk in stream) {
+    await for (final List<int> chunk in source) {
       if (builder.length + chunk.length > maxBytes) {
         return null;
       }
       builder.add(chunk);
     }
+  } on TimeoutException {
+    rethrow;
   } catch (_) {
     return null;
   }
@@ -568,9 +545,14 @@ Future<List<int>?> _readBytes(Stream<List<int>> stream, int maxBytes) async {
 /// Lit une réponse texte avec une limite de taille.
 Future<String?> _readResponseText(
   HttpClientResponse response,
-  int maxBytes,
-) async {
-  final List<int>? bytes = await _readBytes(response, maxBytes);
+  int maxBytes, {
+  Duration timeout = const Duration(seconds: 30),
+}) async {
+  final List<int>? bytes = await _readBytes(
+    response,
+    maxBytes,
+    timeout: timeout,
+  );
   if (bytes == null) {
     return null;
   }
@@ -697,10 +679,26 @@ class _Attempts {
 
   DateTime? lockedUntil;
 
-  bool isActive(DateTime now) =>
-      inFlight > 0 ||
-      failures > 0 ||
-      (lockedUntil != null && now.isBefore(lockedUntil!));
+  /// Date du dernier échec : un échec ancien ne compte plus.
+  DateTime? lastFailure;
+
+  /// Oublie les échecs plus vieux que la durée d'un blocage.
+  void expireFailures(DateTime now) {
+    final DateTime? last = lastFailure;
+    if (failures > 0 &&
+        (last == null ||
+            now.difference(last) >= SyncService.lockoutDuration)) {
+      failures = 0;
+      lastFailure = null;
+    }
+  }
+
+  bool isActive(DateTime now) {
+    expireFailures(now);
+    return inFlight > 0 ||
+        failures > 0 ||
+        (lockedUntil != null && now.isBefore(lockedUntil!));
+  }
 }
 
 List<int> _randomBytes(int length) {
