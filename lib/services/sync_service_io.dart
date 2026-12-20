@@ -16,6 +16,10 @@ import 'sync_result.dart';
 /// Un appareil ouvre une petite réception (serveur local), l'autre lui envoie
 /// ses données. Aucun serveur extérieur, aucune donnée sur internet.
 ///
+/// Le serveur n'écoute que sur une seule adresse locale : celle du Wi-Fi ou du
+/// câble. Les autres interfaces de l'appareil (VPN, machines virtuelles) ne
+/// sont pas exposées.
+///
 /// Les deux messages sont chiffrés (AES-256-GCM) avec une clé fabriquée à
 /// partir du code à 8 chiffres et d'un sel aléatoire : le code ne circule
 /// jamais et un appareil du Wi-Fi ne peut pas lire les plats.
@@ -30,7 +34,7 @@ class SyncService {
   static const int _maxSources = 64;
   static const int _maxSeenNonces = 512;
 
-  /// Durée du blocage d'un appareil après [_maxFailures] essais ratés.
+  /// Durée du blocage d'un appareil après [_maxFailures] échecs de code.
   /// Modifiable par les tests.
   static Duration lockoutDuration = const Duration(seconds: 30);
 
@@ -53,7 +57,7 @@ class SyncService {
   /// Code à taper sur l'autre appareil.
   final String code;
 
-  /// Adresses IPv4 de cet appareil sur le réseau local.
+  /// Adresse IPv4 sur laquelle la réception écoute (une seule).
   final List<String> addresses;
 
   /// Vrai hors du navigateur.
@@ -67,20 +71,36 @@ class SyncService {
       addresses.map((String ip) => 'http://$ip:$port').toList(growable: false);
 
   /// Ouvre la réception sur cet appareil.
+  ///
+  /// [loopbackOnly] sert aux tests : la réception n'écoute alors que sur
+  /// `127.0.0.1`, sans adresse à taper sur un autre appareil.
   static Future<SyncService> start({
     required AppStore store,
     void Function(ImportOutcome outcome)? onSynced,
+    bool loopbackOnly = false,
   }) async {
     final SyncService? running = current;
     if (running != null) {
       await running.stop();
     }
     final String code = _newCode();
+    final InternetAddress? address =
+        loopbackOnly ? InternetAddress.loopbackIPv4 : await _primaryAddress();
+    final List<String> addresses = <String>[];
     HttpServer server;
-    try {
-      server = await HttpServer.bind(InternetAddress.anyIPv4, _preferredPort);
-    } on SocketException {
-      server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
+    if (address == null) {
+      // Pas de réseau local : la réception ne sert à rien, l'écran l'indique.
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    } else {
+      // Une seule interface : l'adresse choisie, jamais toutes les interfaces.
+      try {
+        server = await HttpServer.bind(address, _preferredPort);
+      } on SocketException {
+        server = await HttpServer.bind(address, 0);
+      }
+      if (!loopbackOnly) {
+        addresses.add(address.address);
+      }
     }
     final _SyncCipher cipher = _SyncCipher(_randomBytes(16));
     final SecretKey key = await cipher.keyFor(code);
@@ -89,7 +109,7 @@ class SyncService {
       cipher,
       key,
       code,
-      await _localAddresses(),
+      addresses,
     );
     service._listen(store, onSynced);
     current = service;
@@ -151,104 +171,145 @@ class SyncService {
         final String source =
             request.connectionInfo?.remoteAddress.address ?? 'inconnu';
         final DateTime now = DateTime.now();
-        if (_attempts.length >= _maxSources) {
-          _attempts.removeWhere(
-            (String _, _Attempts entry) => !entry.isActive(now),
-          );
+        _Attempts? known = _attempts[source];
+        if (known == null) {
+          if (_attempts.length >= _maxSources) {
+            _attempts.removeWhere(
+              (String _, _Attempts entry) => !entry.isActive(now),
+            );
+          }
+          if (_attempts.length >= _maxSources) {
+            // Limite stricte : au-delà de [_maxSources] appareils suivis,
+            // une nouvelle adresse est refusée sans être enregistrée.
+            await refuse(HttpStatus.tooManyRequests, 'locked');
+            return;
+          }
+          known = _Attempts();
+          _attempts[source] = known;
         }
-        final _Attempts attempts =
-            _attempts.putIfAbsent(source, _Attempts.new);
+        final _Attempts attempts = known;
         final DateTime? lockedUntil = attempts.lockedUntil;
-        if (lockedUntil != null && now.isBefore(lockedUntil)) {
-          await refuse(HttpStatus.tooManyRequests, 'locked');
-          return;
-        }
         if (lockedUntil != null) {
+          if (now.isBefore(lockedUntil)) {
+            await refuse(HttpStatus.tooManyRequests, 'locked');
+            return;
+          }
           // Le blocage est fini : on repart de zéro.
           attempts.lockedUntil = null;
           attempts.failures = 0;
         }
-        if (attempts.failures >= _maxFailures) {
-          attempts.failures = 0;
-          attempts.lockedUntil = now.add(lockoutDuration);
+        if (attempts.failures + attempts.inFlight >= _maxFailures) {
+          // Trop d'essais ratés ou en cours : refus sans prolonger le blocage.
           await refuse(HttpStatus.tooManyRequests, 'locked');
           return;
         }
-        attempts.failures++;
-
-        final String mimeType =
-            request.headers.contentType?.mimeType.toLowerCase() ?? '';
-        if (mimeType != ContentType.json.mimeType) {
-          await refuse(HttpStatus.unsupportedMediaType, 'type');
-          return;
+        attempts.inFlight++;
+        bool released = false;
+        void release() {
+          if (released) {
+            return;
+          }
+          released = true;
+          if (attempts.inFlight > 0) {
+            attempts.inFlight--;
+          }
         }
 
-        final int length = request.contentLength;
-        if (length > _maxBodyBytes) {
-          await refuse(HttpStatus.requestEntityTooLarge, 'size');
-          return;
-        }
-
-        final List<int>? rawBody = await _readBytes(request, _maxBodyBytes);
-        if (rawBody == null) {
-          await refuse(HttpStatus.requestEntityTooLarge, 'size');
-          return;
-        }
-
-        dynamic decoded;
         try {
-          decoded = jsonDecode(utf8.decode(rawBody));
-        } on FormatException {
-          await refuse(HttpStatus.badRequest, 'format');
-          return;
-        }
+          // Une requête mal formée est refusée sans compter comme un essai de
+          // code : elle ne peut pas bloquer la réception.
+          final String mimeType =
+              request.headers.contentType?.mimeType.toLowerCase() ?? '';
+          if (mimeType != ContentType.json.mimeType) {
+            release();
+            await refuse(HttpStatus.unsupportedMediaType, 'type');
+            return;
+          }
 
-        final Map<String, dynamic>? message = await _SyncCipher.open(
-          decoded,
-          _key,
-        );
-        if (message == null) {
-          // Le message ne s'ouvre pas : code faux, ou message modifié en route.
-          // L'essai reste compté jusqu'au prochain envoi réussi.
-          await refuse(HttpStatus.forbidden, 'code');
-          return;
-        }
+          final int length = request.contentLength;
+          if (length > _maxBodyBytes) {
+            release();
+            await refuse(HttpStatus.requestEntityTooLarge, 'size');
+            return;
+          }
 
-        final dynamic nonce = message['nonce'];
-        if (nonce is! String ||
-            nonce.isEmpty ||
-            nonce.length > 120 ||
-            !_seenNonces.add(nonce)) {
-          await refuse(HttpStatus.forbidden, 'replay');
-          return;
-        }
-        if (_seenNonces.length > _maxSeenNonces) {
-          _seenNonces.remove(_seenNonces.first);
-        }
-        attempts.failures = 0;
+          final List<int>? rawBody = await _readBytes(request, _maxBodyBytes);
+          if (rawBody == null) {
+            release();
+            await refuse(HttpStatus.requestEntityTooLarge, 'size');
+            return;
+          }
 
-        final dynamic payload = message['data'];
-        if (payload is! Map<String, dynamic>) {
-          await refuse(HttpStatus.badRequest, 'data');
-          return;
-        }
+          dynamic decoded;
+          try {
+            decoded = jsonDecode(utf8.decode(rawBody));
+          } on FormatException {
+            release();
+            await refuse(HttpStatus.badRequest, 'format');
+            return;
+          }
 
-        final AppData incoming = AppData.fromJson(payload);
-        final ImportOutcome outcome = store.importData(incoming, merge: true);
-        final Map<String, dynamic> reply = await _SyncCipher.seal(
-          <String, dynamic>{
-            'nonce': nonce,
-            'data': store.exportData().toJson(),
-            'dishes': outcome.dishCount,
-            'meals': outcome.mealCount,
-          },
-          _key,
-        );
-        response.headers.contentType = ContentType.json;
-        response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
-        response.write(jsonEncode(reply));
-        await response.close();
-        onSynced?.call(outcome);
+          final _Opened opened = await _SyncCipher.open(decoded, _key);
+          final Map<String, dynamic>? message = opened.message;
+          if (message == null) {
+            release();
+            if (opened.malformed) {
+              // Enveloppe illisible : refusée, sans compter comme un essai.
+              await refuse(HttpStatus.badRequest, 'format');
+              return;
+            }
+            // Seul un échec de déchiffrement compte comme essai de code :
+            // code faux, ou message modifié en route.
+            attempts.failures++;
+            if (attempts.failures >= _maxFailures) {
+              attempts.failures = 0;
+              attempts.lockedUntil = DateTime.now().add(lockoutDuration);
+            }
+            await refuse(HttpStatus.forbidden, 'code');
+            return;
+          }
+
+          // Le message s'ouvre : l'appareil connaît le code.
+          release();
+          attempts.failures = 0;
+
+          final dynamic nonce = message['nonce'];
+          if (nonce is! String ||
+              nonce.isEmpty ||
+              nonce.length > 120 ||
+              !_seenNonces.add(nonce)) {
+            await refuse(HttpStatus.forbidden, 'replay');
+            return;
+          }
+          if (_seenNonces.length > _maxSeenNonces) {
+            _seenNonces.remove(_seenNonces.first);
+          }
+
+          final dynamic payload = message['data'];
+          if (payload is! Map<String, dynamic>) {
+            await refuse(HttpStatus.badRequest, 'data');
+            return;
+          }
+
+          final AppData incoming = AppData.fromJson(payload);
+          final ImportOutcome outcome = store.importData(incoming, merge: true);
+          final Map<String, dynamic> reply = await _SyncCipher.seal(
+            <String, dynamic>{
+              'nonce': nonce,
+              'data': store.exportData().toJson(),
+              'dishes': outcome.dishCount,
+              'meals': outcome.mealCount,
+            },
+            _key,
+          );
+          response.headers.contentType = ContentType.json;
+          response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+          response.write(jsonEncode(reply));
+          await response.close();
+          onSynced?.call(outcome);
+        } finally {
+          release();
+        }
       } catch (_) {
         response.statusCode = HttpStatus.internalServerError;
         try {
@@ -355,10 +416,8 @@ class SyncService {
       }
 
       // 3. Réponse chiffrée avec la même clé.
-      final Map<String, dynamic>? reply = await _SyncCipher.open(
-        _tryJson(text),
-        key,
-      );
+      final _Opened opened = await _SyncCipher.open(_tryJson(text), key);
+      final Map<String, dynamic>? reply = opened.message;
       if (reply == null || reply['nonce'] != nonce) {
         return SyncSendResult.error(unreadable);
       }
@@ -409,25 +468,66 @@ class SyncService {
     return uri.replace(path: '/sync', query: null, fragment: null);
   }
 
-  static Future<List<String>> _localAddresses() async {
-    final List<String> result = <String>[];
+  /// Noms d'interfaces virtuelles : VPN, machines virtuelles, conteneurs,
+  /// ponts. Elles ne servent pas à la synchronisation et ne sont pas exposées.
+  static final RegExp _virtualName = RegExp(
+    r'veethernet|vmware|vmnet|virtualbox|vbox|hyper-v|wsl|docker|^br-|^virbr|'
+    r'^veth|^tun|^tap|^wg\d|^utun|^awdl|^llw|^bridge|^p2p|^rmnet|^pdp_ip|'
+    r'tailscale|zerotier|loopback|^lo\d*$|bluetooth|^bt\d',
+    caseSensitive: false,
+  );
+
+  /// Noms habituels du Wi-Fi et du câble selon les systèmes.
+  static final RegExp _wifiName = RegExp(
+    r'wi-fi|wifi|wlan|wlp|wlx|wireless|sans fil|^en\d',
+    caseSensitive: false,
+  );
+  static final RegExp _wiredName = RegExp(
+    r'ethernet|^eth\d|^enp|^ens|^eno|local area|câble',
+    caseSensitive: false,
+  );
+
+  /// Choisit l'adresse locale de la réception : le Wi-Fi d'abord, puis le
+  /// câble, puis la première interface physique trouvée.
+  static Future<InternetAddress?> _primaryAddress() async {
     try {
       final List<NetworkInterface> interfaces = await NetworkInterface.list(
         type: InternetAddressType.IPv4,
         includeLoopback: false,
       );
-      for (NetworkInterface interface in interfaces) {
-        for (InternetAddress address in interface.addresses) {
-          if (address.address.startsWith('169.254.')) {
+      final List<_Candidate> candidates = <_Candidate>[];
+      int order = 0;
+      for (final NetworkInterface interface in interfaces) {
+        final String name = interface.name;
+        if (_virtualName.hasMatch(name)) {
+          continue;
+        }
+        final int rank = _wifiName.hasMatch(name)
+            ? 0
+            : (_wiredName.hasMatch(name) ? 1 : 2);
+        for (final InternetAddress address in interface.addresses) {
+          final String ip = address.address;
+          if (address.type != InternetAddressType.IPv4 ||
+              address.isLoopback ||
+              ip.startsWith('169.254.') ||
+              ip.startsWith('0.')) {
             continue;
           }
-          result.add(address.address);
+          candidates.add(_Candidate(rank, order++, address));
         }
       }
+      if (candidates.isEmpty) {
+        return null;
+      }
+      candidates.sort((_Candidate a, _Candidate b) {
+        final int byRank = a.rank.compareTo(b.rank);
+        return byRank != 0 ? byRank : a.order.compareTo(b.order);
+      });
+      return candidates.first.address;
     } catch (_) {
       // Pas de réseau : la liste reste vide, l'écran l'indique.
+      return null;
     }
-    return result;
   }
 
   static String _newCode() {
@@ -438,6 +538,15 @@ class SyncService {
     }
     return buffer.toString();
   }
+}
+
+/// Adresse locale et son ordre de préférence.
+class _Candidate {
+  const _Candidate(this.rank, this.order, this.address);
+
+  final int rank;
+  final int order;
+  final InternetAddress address;
 }
 
 /// Lit un flux d'octets sans jamais dépasser [maxBytes].
@@ -512,45 +621,86 @@ class _SyncCipher {
     };
   }
 
-  /// Ouvre une enveloppe reçue. Renvoie `null` si le code est faux ou si le
-  /// message a été modifié en route.
-  static Future<Map<String, dynamic>?> open(
-    dynamic raw,
-    SecretKey key,
-  ) async {
+  /// Ouvre une enveloppe reçue.
+  ///
+  /// - [malformed] : l'enveloppe n'a pas la bonne forme (pas de déchiffrement
+  ///   tenté, ce n'est pas un essai de code) ;
+  /// - [refused] : le déchiffrement échoue (code faux, ou message modifié) ;
+  /// - sinon [message] contient le message clair.
+  static Future<_Opened> open(dynamic raw, SecretKey key) async {
     if (raw is! Map<String, dynamic>) {
-      return null;
+      return const _Opened.malformed();
     }
     final dynamic iv = raw['iv'];
     final dynamic cipherText = raw['ct'];
     final dynamic mac = raw['mac'];
     if (iv is! String || cipherText is! String || mac is! String) {
-      return null;
+      return const _Opened.malformed();
     }
+    final List<int> ivBytes;
+    final List<int> cipherBytes;
+    final List<int> macBytes;
     try {
-      final List<int> clear = await _aes.decrypt(
-        SecretBox(
-          base64Decode(cipherText),
-          nonce: base64Decode(iv),
-          mac: Mac(base64Decode(mac)),
-        ),
+      ivBytes = base64Decode(iv);
+      cipherBytes = base64Decode(cipherText);
+      macBytes = base64Decode(mac);
+    } on FormatException {
+      return const _Opened.malformed();
+    }
+    if (ivBytes.length != _aes.nonceLength ||
+        macBytes.length != _aes.macAlgorithm.macLength) {
+      return const _Opened.malformed();
+    }
+    final List<int> clear;
+    try {
+      clear = await _aes.decrypt(
+        SecretBox(cipherBytes, nonce: ivBytes, mac: Mac(macBytes)),
         secretKey: key,
       );
-      final dynamic decoded = jsonDecode(utf8.decode(clear));
-      return decoded is Map<String, dynamic> ? decoded : null;
     } catch (_) {
-      return null;
+      return const _Opened.refused();
     }
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(utf8.decode(clear));
+    } on FormatException {
+      decoded = null;
+    }
+    return _Opened.ok(
+      decoded is Map<String, dynamic> ? decoded : <String, dynamic>{},
+    );
   }
+}
+
+/// Résultat de l'ouverture d'une enveloppe chiffrée.
+class _Opened {
+  const _Opened.ok(Map<String, dynamic> this.message)
+      : malformed = false;
+  const _Opened.malformed()
+      : message = null,
+        malformed = true;
+  const _Opened.refused()
+      : message = null,
+        malformed = false;
+
+  final Map<String, dynamic>? message;
+  final bool malformed;
 }
 
 /// Essais d'envoi d'une même adresse source.
 class _Attempts {
+  /// Échecs de déchiffrement depuis le dernier envoi réussi.
   int failures = 0;
+
+  /// Requêtes en cours de traitement (réservées avant toute attente).
+  int inFlight = 0;
+
   DateTime? lockedUntil;
 
   bool isActive(DateTime now) =>
-      failures > 0 || (lockedUntil != null && now.isBefore(lockedUntil!));
+      inFlight > 0 ||
+      failures > 0 ||
+      (lockedUntil != null && now.isBefore(lockedUntil!));
 }
 
 List<int> _randomBytes(int length) {

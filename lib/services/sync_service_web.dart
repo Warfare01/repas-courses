@@ -23,6 +23,7 @@ class SyncService {
   static Future<SyncService> start({
     required AppStore store,
     void Function(ImportOutcome outcome)? onSynced,
+    bool loopbackOnly = false,
   }) async {
     throw UnsupportedError('La synchronisation est indisponible ici.');
   }

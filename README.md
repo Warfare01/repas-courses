@@ -30,7 +30,13 @@ obtenir une liste de courses triée par rayon.
 - La synchronisation Wi-Fi chiffre chaque message (AES-256-GCM, PBKDF2
   210 000 tours, code à 8 chiffres), limite la taille des messages, refuse les
   requêtes venues d'un navigateur et bloque l'appareil qui se trompe pendant
-  30 secondes après 5 codes faux.
+  30 secondes après 5 codes faux. Seuls les échecs de déchiffrement comptent
+  comme essais : une requête mal formée est refusée sans bloquer la réception.
+  La réception n'écoute que sur une seule adresse locale (Wi-Fi ou câble).
+- Rien n'est chiffré dans le stockage local ni dans les exports (fichier JSON,
+  texte, QR code) : les données restent lisibles par quelqu'un qui accède au
+  téléphone ou à l'ordinateur. Sur Android, les sauvegardes automatiques et le
+  transfert vers un autre appareil sont désactivés dans le manifeste.
 - Les écrans ne construisent que ce qui est visible, les notifications et les
   fuseaux horaires ne sont chargés que si un rappel est activé, et les
   sauvegardes sont regroupées pour éviter les écritures inutiles.
@@ -251,13 +257,18 @@ internet et sans compte.
 
 - Le code protège l'échange : un appareil sans le bon code est refusé.
 - Rien ne passe par internet : la connexion reste sur le réseau local.
+- La réception n'écoute que sur une seule adresse locale : celle du Wi-Fi en
+  priorité, sinon celle du câble. Les interfaces virtuelles (VPN, machines
+  virtuelles, conteneurs) ne sont pas exposées.
 - Les données sont chiffrées pendant l'échange, en AES-256-GCM. La clé est
   fabriquée à partir du code et d'un sel aléatoire (PBKDF2-HMAC-SHA256,
   210 000 tours). Le code circule seulement de l'écran à la main : il n'est
   jamais envoyé sur le réseau.
 - Après 5 codes faux, les envois de cet appareil sont refusés pendant
-  30 secondes (les autres appareils ne sont pas bloqués). Les messages trop
-  gros et les requêtes venues d'une page web sont refusés.
+  30 secondes (les autres appareils ne sont pas bloqués). Seuls les échecs de
+  déchiffrement comptent : une requête mal formée, trop grosse ou venue d'une
+  page web est refusée sans compter comme un essai. Au plus 64 appareils sont
+  suivis à la fois ; au-delà, un nouvel appareil est refusé.
 - La connexion elle-même reste en HTTP simple, sur le réseau local. Le contenu
   est chiffré, mais un ordinateur du même Wi-Fi peut voir qu'un échange a lieu.
 - Un message refusé (code faux, ou message modifié en route) n'est pas

@@ -27,7 +27,7 @@ void main() {
   test('la synchronisation fusionne les plats des deux appareils', () async {
     final AppStore host = storeWith('Soupe');
     final AppStore guest = storeWith('Tarte');
-    final SyncService service = await SyncService.start(store: host);
+    final SyncService service = await SyncService.start(store: host, loopbackOnly: true);
     addTearDown(service.stop);
 
     final SyncSendResult result = await SyncService.send(
@@ -46,7 +46,7 @@ void main() {
   test('un mauvais code est refusé', () async {
     final AppStore host = storeWith('Soupe');
     final AppStore guest = storeWith('Tarte');
-    final SyncService service = await SyncService.start(store: host);
+    final SyncService service = await SyncService.start(store: host, loopbackOnly: true);
     addTearDown(service.stop);
     final String wrongCode =
         service.code == '00000000' ? '11111111' : '00000000';
@@ -65,7 +65,7 @@ void main() {
   test('un envoi non chiffré est refusé', () async {
     final AppStore host = storeWith('Soupe');
     final AppStore guest = storeWith('Tarte');
-    final SyncService service = await SyncService.start(store: host);
+    final SyncService service = await SyncService.start(store: host, loopbackOnly: true);
     addTearDown(service.stop);
 
     final HttpClient client = HttpClient();
@@ -91,7 +91,7 @@ void main() {
 
   test('les requêtes d\'un navigateur ou mal formées sont refusées', () async {
     final AppStore host = storeWith('Soupe');
-    final SyncService service = await SyncService.start(store: host);
+    final SyncService service = await SyncService.start(store: host, loopbackOnly: true);
     addTearDown(service.stop);
 
     final HttpClient client = HttpClient();
@@ -117,10 +117,45 @@ void main() {
     expect(host.data.dishes.length, 1);
   });
 
+  test('des requêtes mal formées ne bloquent pas la réception', () async {
+    final AppStore host = storeWith('Soupe');
+    final AppStore guest = storeWith('Tarte');
+    final SyncService service =
+        await SyncService.start(store: host, loopbackOnly: true);
+    addTearDown(service.stop);
+
+    final HttpClient client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    const List<String> bodies = <String>[
+      'pas du json',
+      '{"bonjour":true}',
+      '{"iv":"%%","ct":"x","mac":"y"}',
+      '{"iv":"AAAA","ct":"AAAA","mac":"AAAA"}',
+    ];
+    for (int attempt = 0; attempt < 8; attempt++) {
+      final HttpClientRequest request = await client.postUrl(
+        Uri.parse('http://127.0.0.1:${service.port}/sync'),
+      );
+      request.headers.contentType = ContentType.json;
+      request.write(bodies[attempt % bodies.length]);
+      final HttpClientResponse response = await request.close();
+      await response.drain<void>();
+      expect(response.statusCode, HttpStatus.badRequest);
+    }
+
+    final SyncSendResult result = await SyncService.send(
+      data: guest.exportData(),
+      address: '127.0.0.1:${service.port}',
+      code: service.code,
+    );
+    expect(result.isOk, isTrue, reason: result.message);
+    expect(host.data.dishes.length, 2);
+  });
+
   test('après cinq codes faux, la réception se bloque', () async {
     final AppStore host = storeWith('Soupe');
     final AppStore guest = storeWith('Tarte');
-    final SyncService service = await SyncService.start(store: host);
+    final SyncService service = await SyncService.start(store: host, loopbackOnly: true);
     addTearDown(service.stop);
     final String wrongCode =
         service.code == '00000000' ? '11111111' : '00000000';
@@ -146,7 +181,7 @@ void main() {
   test('une rafale de codes faux ne dépasse pas la limite', () async {
     final AppStore host = storeWith('Soupe');
     final AppStore guest = storeWith('Tarte');
-    final SyncService service = await SyncService.start(store: host);
+    final SyncService service = await SyncService.start(store: host, loopbackOnly: true);
     addTearDown(service.stop);
     final String wrongCode =
         service.code == '00000000' ? '11111111' : '00000000';
@@ -176,11 +211,12 @@ void main() {
 
   test('le blocage se lève après le délai', () async {
     final Duration old = SyncService.lockoutDuration;
-    SyncService.lockoutDuration = const Duration(milliseconds: 300);
+    // Plus long que la dérivation de clé de l'appareil qui envoie (≈ 1 s).
+    SyncService.lockoutDuration = const Duration(seconds: 3);
     addTearDown(() => SyncService.lockoutDuration = old);
     final AppStore host = storeWith('Soupe');
     final AppStore guest = storeWith('Tarte');
-    final SyncService service = await SyncService.start(store: host);
+    final SyncService service = await SyncService.start(store: host, loopbackOnly: true);
     addTearDown(service.stop);
     final String wrongCode =
         service.code == '00000000' ? '11111111' : '00000000';
@@ -200,7 +236,7 @@ void main() {
     expect(blocked.isOk, isFalse);
     expect(blocked.message, contains('Trop d\'essais'));
 
-    await Future<void>.delayed(const Duration(milliseconds: 450));
+    await Future<void>.delayed(const Duration(milliseconds: 3300));
     final SyncSendResult after = await SyncService.send(
       data: guest.exportData(),
       address: '127.0.0.1:${service.port}',
